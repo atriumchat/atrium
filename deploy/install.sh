@@ -53,13 +53,13 @@ shopt -u patsub_replacement 2>/dev/null || true
 umask 022
 
 # == The release this installer puts on the server. deploy/release.sh rewrites these lines.
-RELEASE_VERSION=0.10.8
-RELEASE_SHA256=aa5ce7af89cd020abe6e438e9cab06840772b9b32cc5969fd0946ebf724833d1
+RELEASE_VERSION=0.10.9
+RELEASE_SHA256=6c0aefa7889dae38fdd1c16e422c1534902b53315360faca17e9472813d85785
 RELEASE_REPO=atriumchat/atrium
 # The npm package that mirrors each release's install.sh and tarball (deploy/release.sh publishes it).
 RELEASE_NPM=@atriumchat/install
 RELEASE_REGISTRY=ghcr.io/atriumchat
-RELEASE_APP_DIGEST=sha256:9f2b2517a70229734fe447e5fc171ed01c65ea55fbcb46bdb86d62142577d7a1
+RELEASE_APP_DIGEST=sha256:7ba82623a6be71ee879de53d215f88432f98ed279c21dd840bdc1404fcf4fafb
 RELEASE_CADDY_DIGEST=sha256:cd2cf5a7985bb21afa94786e9779dcf972b89e7e281a0a9b616acc659ce30bbf
 
 # == gum, for this run only.
