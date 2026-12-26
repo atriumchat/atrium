@@ -138,7 +138,7 @@ export const voice = {
   'voice.noise.browser': 'Обычное',
   'voice.noise.browserHint': 'Убирает ровный шум',
   'voice.noise.rnnoise': 'Сильное',
-  'voice.noise.rnnoiseHint': 'Убирает клавиатуру и фон',
+  'voice.noise.rnnoiseHint': 'Лучше убирает фон',
   'voice.noise.failed': 'Не включилось',
   'voice.noise.reason.unsupported': 'не поддерживается этим браузером',
   'voice.noise.reason.samplerate': 'не поддерживается этим браузером',

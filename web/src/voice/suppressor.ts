@@ -16,8 +16,12 @@ import gtcrnWasmUrl from '@sapphi-red/web-noise-suppressor/gtcrn.wasm?url';
 
 export type Engine = 'rnnoise' | 'gtcrn';
 
-/** The engine behind "Strong": GTCRN removes keyboard clicks and steady noise that RNNoise passes through. RNNoise stays as a one-line rollback. */
-export const STRONG_ENGINE: Engine = 'gtcrn';
+/**
+ * The engine behind "Strong". RNNoise works on the whole voice band. GTCRN is far better at keyboard clicks (about
+ * 50 dB against 6–11), but it is a 16 kHz model: nothing above 8 kHz survives it, and the voice sounds like a cheap
+ * microphone. It stays as a one-line switch.
+ */
+export const STRONG_ENGINE: Engine = 'rnnoise';
 /** An off switch for the whole "Strong" mode, for a quick rollback: the saved setting stays, it just reads as "Standard". */
 export const STRONG_ENABLED = true;
 
@@ -38,14 +42,14 @@ const SELF_TEST_MS = 4_000;
 const SELF_TEST_AMPLITUDE = 0.03; // ≈ −35 dBFS: loud enough for the worklet to pass through, quiet in headphones
 
 /**
- * What sits after the model in "Strong": the model takes some of the voice's energy with the noise, so the output
- * comes back thin and quiet. Everything here is for the owner to tune by ear in one place — the microphone check in
- * Settings plays this same chain.
+ * What sits after the model in "Strong": a light levelling, so a voice keeps its own loud and quiet. Everything here is
+ * for the owner to tune by ear in one place — the microphone check in Settings plays this same chain. A browser's
+ * compressor adds make-up gain of its own: with `makeupDb` at 0 speech already comes out about 4 dB louder.
  */
 const STRONG_POST = {
   highpass: { frequency: 80, q: 0.7 }, // rumble and desk bumps below the voice
-  compressor: { threshold: -28, knee: 8, ratio: 4, attack: 0.004, release: 0.18 },
-  makeupDb: 10, // ≈ 3.16×, bringing the compressed voice back up
+  compressor: { threshold: -24, knee: 12, ratio: 2, attack: 0.01, release: 0.25 },
+  makeupDb: 0,
   limiter: { threshold: -2, knee: 0, ratio: 20, attack: 0.001, release: 0.08 }, // nothing clipped on the way out
 } as const;
 
@@ -95,7 +99,8 @@ export function createStrongContext(): AudioContext {
   if (typeof AudioContext === 'undefined') throw new NoiseFailure('unsupported', 'no AudioContext');
   let ctx: AudioContext;
   try {
-    ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
+    // Twice the shortest buffer (about 10 ms): a game that takes every core would tear holes in the voice others hear.
+    ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'balanced' });
   } catch (e) {
     throw new NoiseFailure('unsupported', e);
   }
@@ -250,7 +255,7 @@ export async function buildSuppressor(ctx: AudioContext, engine: Engine = STRONG
     throw new NoiseFailure('worklet', e);
   }
 
-  // After the model: rumble out, level evened, voice brought back up, peaks caught before the call hears them.
+  // After the model: rumble out, level evened a little, peaks caught before the call hears them.
   const highpass = ctx.createBiquadFilter();
   highpass.type = 'highpass';
   highpass.frequency.value = STRONG_POST.highpass.frequency;

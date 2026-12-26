@@ -2,11 +2,13 @@ import type { Room } from 'livekit-client';
 import { Track } from 'livekit-client';
 import { api } from '../api';
 import { noiseReport } from './noise';
+import { outputGlitchMs } from './output';
 import { collect, pathOf, transports, type Stat } from './stats';
 
 /**
  * The call's quality for the server's log, so a bad call can be looked at afterwards: every minute and once on
- * leaving, loss, jitter, round trip, the path and whether screen audio is going out. Numbers only: no audio, no addresses.
+ * leaving, loss, jitter, round trip, the path, how long our own sound output stuttered and whether screen audio is going
+ * out. Numbers only: no audio, no addresses.
  */
 
 type Counters = { lost: number; got: number };
@@ -29,11 +31,13 @@ export function startQualityReports(room: Room, channelId: string): QualityRepor
   const before = new Map<string, Counters>();
 
   async function send(when: 'tick' | 'leave') {
-    // Read before the awaits: leaving closes the noise session, and its report would then read as "no measurement".
+    // Read before the awaits: leaving closes the noise session and the output, and they would read as "no measurement".
     const noise = noiseReport();
+    const glitch = outputGlitchMs();
     const { pub, sub } = transports(room);
     const [pubList, subList] = await Promise.all([collect(pub), collect(sub)]);
-    const inbound = subList.filter((s) => s.type === 'inbound-rtp' && s.kind === 'audio');
+    // LiveKit may use one connection for both ways: what we receive is then in the sending one's stats.
+    const inbound = (sub ? subList : pubList).filter((s) => s.type === 'inbound-rtp' && s.kind === 'audio');
     const losses: number[] = [];
     for (const s of inbound) {
       const now = { lost: Number(s.packetsLost) || 0, got: Number(s.packetsReceived) || 0 };
@@ -61,6 +65,7 @@ export function startQualityReports(room: Room, channelId: string): QualityRepor
       rtt,
       lossOut: remote.length ? round(Math.max(...remote.map((s) => Number(s.fractionLost) || 0)) * 100) : undefined,
       screenAudio,
+      glitch,
       ...noise,
     });
   }

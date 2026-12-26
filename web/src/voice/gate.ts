@@ -1,11 +1,13 @@
 import { useStore } from '../store';
 import { watchMic } from './micLevel';
 import { micTrack } from './noise';
+import type { VoicePrefs } from '../prefs';
 
 /**
  * Input sensitivity, as in Discord: below the threshold nothing of the microphone goes into the call. Done by switching
  * the track that is sent off and on (a disabled track is silence), so whatever noise mode is on stays as it is. Off
- * (the default: no automatic mode, the slider at its far left) the gate does nothing at all and the track is left alone.
+ * (the default: no automatic mode, the slider at its far left) the gate does nothing at all: the track is left alone and
+ * the microphone isn't opened a second time to measure it.
  */
 
 const HOLD_MS = 450;
@@ -19,6 +21,8 @@ let open = true;
 let heldByGate: MediaStreamTrack | null = null;
 let lastLoud = 0;
 let floor = -70;
+
+const gateOn = (prefs: VoicePrefs) => prefs.autoSensitivity || prefs.sensitivity > -100;
 
 function release() {
   if (heldByGate) heldByGate.enabled = true;
@@ -34,10 +38,6 @@ function onLevel(db: number) {
   // The track can be replaced (a new microphone, the strong processor): whatever we held is let go.
   if (heldByGate && heldByGate !== sent) release();
 
-  if (!voicePrefs.autoSensitivity && voicePrefs.sensitivity <= -100) {
-    if (heldByGate) release();
-    return;
-  }
   // The noise floor of the room: follows a quiet moment down quickly and creeps up slowly.
   floor = db < floor ? floor * 0.8 + db * 0.2 : floor + 0.01;
   const threshold = voicePrefs.autoSensitivity ? Math.min(-25, Math.max(-75, floor + AUTO_ABOVE_DB)) : voicePrefs.sensitivity;
@@ -54,9 +54,9 @@ function onLevel(db: number) {
 }
 
 useStore.subscribe((state) => {
-  const inCall = state.voiceStatus === 'connected';
-  if (inCall && !stopWatching) stopWatching = watchMic(onLevel);
-  else if (!inCall && stopWatching) {
+  const wanted = state.voiceStatus === 'connected' && gateOn(state.voicePrefs);
+  if (wanted && !stopWatching) stopWatching = watchMic(onLevel);
+  else if (!wanted && stopWatching) {
     stopWatching();
     stopWatching = null;
     release();

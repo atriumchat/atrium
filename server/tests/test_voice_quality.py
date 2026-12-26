@@ -36,7 +36,7 @@ def voice_room(client, admin):
 def test_report_becomes_one_log_line(client, admin, voice_room, capsys):
     body = {
         "channelId": voice_room, "when": "leave", "transport": "relay/turn-tls", "lossIn": 2.14, "lossInWorst": 5,
-        "jitter": 31.2, "jitterWorst": 80, "rtt": 84, "lossOut": 0.4, "screenAudio": True,
+        "jitter": 31.2, "jitterWorst": 80, "rtt": 84, "lossOut": 0.4, "screenAudio": True, "glitch": 340,
     }
     r = client.post("/api/call-quality", json=body, headers=bearer(admin["token"]))
     assert r.status_code == 200, r.text
@@ -44,7 +44,7 @@ def test_report_becomes_one_log_line(client, admin, voice_room, capsys):
     assert len(lines) == 1
     assert f"user={admin['user']['id']} room={voice_room} at=leave transport=relay/turn-tls" in lines[0]
     assert "loss_in=2.1% " in lines[0] and "jitter_in=31.2ms" in lines[0] and "rtt=84ms" in lines[0]
-    assert "loss_out=0.4% screen_audio=yes" in lines[0]
+    assert "loss_out=0.4% screen_audio=yes glitch=340ms" in lines[0]
 
 
 def test_numbers_are_clamped_and_text_is_not_trusted(client, admin, voice_room, capsys):
@@ -53,7 +53,7 @@ def test_numbers_are_clamped_and_text_is_not_trusted(client, admin, voice_room, 
     out = capsys.readouterr().out
     line = next(l for l in out.splitlines() if l.startswith("call quality:"))
     assert "transport=? loss_in=100% " in line and "jitter_in=0ms" in line and "rtt=60000ms" in line
-    assert "loss_out=-" in line and "y=1" not in out
+    assert "loss_out=-" in line and "glitch=-" in line and "y=1" not in out
 
 
 def test_needs_a_login_and_a_real_room(client, admin):

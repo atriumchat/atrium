@@ -142,7 +142,7 @@ export const voice = {
   'voice.noise.browser': 'Standard',
   'voice.noise.browserHint': 'Steady noise',
   'voice.noise.rnnoise': 'Strong',
-  'voice.noise.rnnoiseHint': 'Keyboard and background',
+  'voice.noise.rnnoiseHint': 'More of the background',
   'voice.noise.failed': "Didn't start",
   'voice.noise.reason.unsupported': 'not supported in this browser',
   'voice.noise.reason.samplerate': 'not supported in this browser',

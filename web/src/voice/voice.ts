@@ -3,6 +3,8 @@ import { api } from '../api';
 import { getSocket, movedText } from '../socket';
 import { getSessionEpoch, isDmId, openDm, selectChannel, selfEntry, showError, useStore } from '../store';
 import { playSound } from './sounds';
+import { pauseVideoOffscreen } from './offscreen';
+import { closeCallOutput, openCallOutput } from './output';
 import { applyNoise, callCaptureOptions, closeNoise, micTrack, noiseModeChanged, primeNoise } from './noise';
 import { applyVolume, getPreferredDevice } from './devices';
 import { savePrefs, type VoicePrefs } from '../prefs';
@@ -140,6 +142,7 @@ let joiningRoom: Room | null = null;
 function resetVoice() {
   reporter?.drop();
   reporter = null;
+  closeCallOutput();
   closeNoise();
   // Gone from the room's list at once, not when the server's next update comes round.
   const { me, voiceChannelId } = get();
@@ -191,11 +194,12 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
   const leaving = leaveVoice({ silent: true });
   // Inside the click that joins: the context and the model start loading now, not after the first push-to-talk.
   primeNoise(true);
+  const audioContext = openCallOutput();
   const room = new Room({
     adaptiveStream: true,
     dynacast: true,
     // Per-person volume goes up to 200%: only through a GainNode, as HTMLMediaElement.volume caps at 1.
-    webAudioMix: true,
+    webAudioMix: audioContext ? { audioContext } : true,
     audioCaptureDefaults: callCaptureOptions(),
     audioOutput: { deviceId: getPreferredDevice('audiooutput') },
     // Throttled networks and a 1-CPU server: the camera at about 540p / 800 kbps is plenty for faces.
@@ -262,6 +266,7 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     voiceState: self ? [...s.voiceState.filter((entry) => entry.userId !== self.userId), self] : s.voiceState,
   }));
   reporter = startQualityReports(room, channelId);
+  pauseVideoOffscreen(room);
   const { muted, deafened } = get();
   getSocket()?.emit('voice:join', { channelId, muted, deafened });
   playSound('join');

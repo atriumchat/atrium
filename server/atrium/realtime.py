@@ -647,6 +647,8 @@ class CallQualityIn(BaseModel):
     rtt: float | None = None
     lossOut: float | None = None
     screenAudio: bool = False
+    # How long the person's own sound output stuttered since the last report, ms: their computer couldn't keep up.
+    glitch: float | None = None
     # Noise suppression: off / browser / strong / fallback, the engine when strong, why it fell back, and how much
     # it measured. Words only, no audio and no device names.
     noise: str = ""
@@ -679,7 +681,7 @@ def call_quality(body: CallQualityIn, user: dict = Depends(current_user)):
         f" loss_in={_num(body.lossIn, 100, '%')} loss_in_worst={_num(body.lossInWorst, 100, '%')}"
         f" jitter_in={_num(body.jitter, 10000, 'ms')} jitter_in_worst={_num(body.jitterWorst, 10000, 'ms')}"
         f" rtt={_num(body.rtt, 60000, 'ms')} loss_out={_num(body.lossOut, 100, '%')}"
-        f" screen_audio={'yes' if body.screenAudio else 'no'}"
+        f" screen_audio={'yes' if body.screenAudio else 'no'} glitch={_num(body.glitch, 60000, 'ms')}"
         f" noise={noise}/{engine}/{reason}/{_num(body.noiseAtt, 120, 'dB')}",
         flush=True,
     )
