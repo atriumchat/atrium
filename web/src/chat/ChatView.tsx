@@ -327,6 +327,28 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     }
     return indices.sort((a, b) => a - b);
   }, [editing, focused, list]);
+  // Fonts, attachments and the available height can change after the first layout.
+  // Track both boxes, but leave the position alone while reading history or jumping.
+  const timeline = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const content = timeline.current;
+    if (!content) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (frame || !pinned.current) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (pinned.current) scroller.scrollTop = scroller.scrollHeight;
+      });
+    });
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [scroller, pinned]);
+
   const rows = useVirtualizer({
     count: list.length,
     getScrollElement: () => scroller,
@@ -336,6 +358,7 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     // of the old top rows can move the viewport. Include the 8px padding below the timeline.
     initialOffset: (view) => list.length > 50 ? Math.max(0, view.getTotalSize() - scroller.clientHeight + 8) : 0,
     anchorTo: 'end',
+    useAnimationFrameWithResizeObserver: true,
     followOnAppend: true,
     scrollEndThreshold: 80,
     overscan: 12,
@@ -382,7 +405,7 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
   // The first page stays in normal flow, including during the very first frame before measurement.
   const visible = windowed ? rows.getVirtualItems() : list.map((_, index) => ({ index, start: 0 }));
   return (
-    <div className="relative shrink-0" style={windowed ? { height: rows.getTotalSize() } : undefined}>
+    <div ref={timeline} className="relative shrink-0" style={windowed ? { height: rows.getTotalSize() } : undefined}>
       {visible.map(({ index, start }) => {
         const m = list[index];
         const prev = list[index - 1];

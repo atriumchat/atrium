@@ -75,10 +75,28 @@ run.onclick = async () => {
     const last = document.getElementById('msg-row-999');
     const scroller = last.closest('.overflow-y-auto');
     check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'first page opens at the bottom');
+    // Attachment dimensions and web fonts can settle after the initial scroll.
+    scroller.style.marginBottom = '128px';
+    await wait(150);
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'a shorter viewport stays at the newest message');
+    scroller.style.removeProperty('margin-bottom');
+    await wait(150);
+    const lateContent = document.createElement('div');
+    lateContent.style.height = '128px';
+    last.append(lateContent);
+    await wait(200);
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'late content keeps the newest message in view');
+    lateContent.remove();
+    await wait(100);
     scroller.scrollTop = 240;
     await wait(250);
     const anchor = [...fixture.querySelectorAll('[id^="msg-"]')].find(item => item.getBoundingClientRect().top > scroller.getBoundingClientRect().top);
     const before = anchor.getBoundingClientRect().top;
+    scroller.style.marginBottom = '128px';
+    await wait(150);
+    check(Math.abs(anchor.getBoundingClientRect().top - before) < 5, 'resizing leaves a reader in history');
+    scroller.style.removeProperty('margin-bottom');
+    await wait(150);
     set({ messages: { general: history }, hasMore: { general: false } });
     await wait(350);
     const now = document.getElementById(anchor.id);
