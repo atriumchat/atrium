@@ -81,6 +81,15 @@ run.onclick = async () => {
     check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'a shorter viewport stays at the newest message');
     scroller.style.removeProperty('margin-bottom');
     await wait(150);
+    // A narrower web font shrinks several earlier rows at once. The browser already
+    // clamps the scroll position, so applying the measured delta again hides the end.
+    const above = [...fixture.querySelectorAll('[id^="msg-"]')].slice(1, 6);
+    for (const row of above) row.style.paddingBottom = '32px';
+    await wait(200);
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'growing earlier rows preserves the end');
+    for (const row of above) row.style.removeProperty('padding-bottom');
+    await wait(200);
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'shrinking earlier rows only adjusts the scroll once');
     const lateContent = document.createElement('div');
     lateContent.style.height = '128px';
     last.append(lateContent);

@@ -349,6 +349,7 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     };
   }, [scroller, pinned]);
 
+  const windowed = list.length > 50;
   const rows = useVirtualizer({
     count: list.length,
     getScrollElement: () => scroller,
@@ -356,8 +357,10 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     estimateSize: () => 48,
     // On a remount the very first virtual rows must be the latest, before any measurements
     // of the old top rows can move the viewport. Include the 8px padding below the timeline.
-    initialOffset: (view) => list.length > 50 ? Math.max(0, view.getTotalSize() - scroller.clientHeight + 8) : 0,
-    anchorTo: 'end',
+    initialOffset: (view) => windowed ? Math.max(0, view.getTotalSize() - scroller.clientHeight + 8) : 0,
+    // Normal-flow rows shrink the scroll range immediately and the browser clamps scrollTop.
+    // Only virtual rows need a second, explicit end anchor when their measurements change.
+    anchorTo: windowed ? 'end' : 'start',
     useAnimationFrameWithResizeObserver: true,
     followOnAppend: true,
     scrollEndThreshold: 80,
@@ -369,10 +372,11 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     // After a prepend the old first row loses its day and sender headings. Compensate for that
     // shrink even when it straddles the fold, but don't jump for an image growing below it.
     rows.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, view) => {
+      if (!windowed && pinned.current) return false;
       const top = view.scrollOffset ?? 0;
       return item.end <= top || (item.start <= top && (delta < 0 || !view.itemSizeCache.has(item.key)));
     };
-  }, [rows]);
+  }, [rows, windowed, pinned]);
 
   // Wait for the current conversation to replace a detached search context before jumping.
   // scrollToEnd follows the last row as virtual estimates are replaced with actual heights.
@@ -401,7 +405,6 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest
     return () => { active = false; };
   }, [jumpTo, target, pinned, rows]);
 
-  const windowed = list.length > 50;
   // The first page stays in normal flow, including during the very first frame before measurement.
   const visible = windowed ? rows.getVirtualItems() : list.map((_, index) => ({ index, start: 0 }));
   return (
