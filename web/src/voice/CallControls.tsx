@@ -1,28 +1,35 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { RoomEvent, Track } from 'livekit-client';
+import { useIsMobile } from '../hooks';
+import { RoundButton } from '../ui/ui';
 import { Button, Dropdown, Label, Popover, Tooltip } from '@heroui/react';
 import {
+  ArrowsRightLeftIcon,
+  ChevronLeftIcon,
+  ClockIcon,
+  ChevronRightIcon,
   Cog6ToothIcon,
-  ComputerDesktopIcon,
   EllipsisHorizontalIcon,
-  PhoneXMarkIcon,
   UserPlusIcon,
-  VideoCameraIcon,
-  VideoCameraSlashIcon,
 } from '@heroicons/react/24/solid';
 import { useT } from '../i18n';
 import { useStore } from '../store';
 import type { Channel } from '../types';
 import { InviteToRoom } from '../shell/ChannelMenu';
-import { DeviceMenu } from '../shell/SettingsMenu';
+import { DeviceMenu, DevicePanel } from '../shell/SettingsMenu';
 import { SettingsDialog } from '../shell/SettingsDialog';
-import { CheckIcon, ChevronDownIcon, HeadphonesIcon, HeadphonesSlashIcon, MicIcon, MicSlashIcon, ScreenOffIcon, StopIcon } from '../ui/icons';
+import {
+  CheckIcon, ChevronDownIcon, HeadphonesIcon, HeadphonesSlashIcon, MicIcon, MicSlashIcon, PhoneDownIcon,
+  ScreenIcon, ScreenOffIcon, ScreenShareIcon, SpeakerIcon, SpeakerSlashIcon, VideoIcon, VideoSlashIcon,
+} from '../ui/icons';
 import type { DeviceKind } from './devices';
+import { CameraPreview } from './CameraPreview';
 import { SoundboardButton } from './SoundPad';
 import { useCallView } from './callView';
-import { stopMySounds } from './soundboard';
-import { canShareScreen, leaveVoice, screenAudioOn, setScreenAudio, switchScreenSource, toggleCamera, toggleDeafen, toggleMute, toggleScreenShare } from './voice';
+import { canShareScreen, leaveVoice, screenAudioOn, screenSource, setScreenAudio, switchScreenSource, toggleCamera, toggleDeafen, toggleMute, toggleScreenShare } from './voice';
 
-export function CallBarButton({ label, onPress, children, pressed, alert, end }: {
+export function CallBarButton({ label, onPress, children, pressed, alert, end, hint }: {
+  hint?: string;
   label: string;
   onPress: () => void;
   children: ReactNode;
@@ -36,33 +43,53 @@ export function CallBarButton({ label, onPress, children, pressed, alert, end }:
 
   return (
     <Tooltip delay={250} closeDelay={0}>
-      <Button isIconOnly variant={end ? 'danger' : 'tertiary'} aria-label={label} aria-pressed={pressed} onPress={onPress} className={`call-control ${tone}`}>
+      <Button isIconOnly variant={end ? 'danger' : 'tertiary'} aria-label={label} aria-description={hint} aria-pressed={pressed} onPress={onPress} className={`call-control ${tone}`}>
         {children}
       </Button>
-      <Tooltip.Content placement="top">{label}</Tooltip.Content>
+      <Tooltip.Content placement="top">{label}{hint && ` · ${hint}`}</Tooltip.Content>
     </Tooltip>
   );
 }
 
-function DeviceControl({ kind, label, menuLabel, onPress, active, off, menuDisabled, children }: {
-  kind: DeviceKind;
-  label: string;
-  menuLabel: string;
-  onPress: () => void;
-  active: boolean;
-  off?: boolean;
-  menuDisabled?: boolean;
-  children: ReactNode;
-}) {
+const deviceButton = 'grid size-7 shrink-0 place-items-center rounded-full text-muted outline-none transition-colors hover:text-foreground hover:bg-white/[0.08] aria-expanded:bg-white/[0.08] data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-inset data-[focus-visible=true]:ring-focus';
+
+/** The publication mutates in place. A track can disappear without the screen video stopping. */
+function useShareAudio() {
+  const room = useStore((s) => s.screenSharing ? s.room : null);
+  const track = useStore((s) => s.screenSharing
+    ? s.room?.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio)?.track?.mediaStreamTrack
+    : undefined);
+  const subscribe = useCallback((update: () => void) => {
+    room?.on(RoomEvent.TrackMuted, update).on(RoomEvent.TrackUnmuted, update);
+    track?.addEventListener('ended', update);
+    return () => {
+      room?.off(RoomEvent.TrackMuted, update).off(RoomEvent.TrackUnmuted, update);
+      track?.removeEventListener('ended', update);
+    };
+  }, [room, track]);
+  return useSyncExternalStore(subscribe, () => screenAudioOn(room));
+}
+
+/** Keep the source and actual audio state visible even when the call isn't the open page. */
+export function ShareStatus({ stop = true }: { stop?: boolean }) {
+  const { t } = useT();
+  const sharing = useStore((s) => s.screenSharing);
+  const source = useStore((s) => s.screenSharing ? screenSource(s.room) : '');
+  const audio = useShareAudio();
+  if (!sharing) return null;
+  const title = t('voice.screen.source', { name: source || t('voice.controls.screen') });
   return (
-    <div className="flex shrink-0 items-center gap-0.5">
-      <CallBarButton label={label} pressed={active} alert={off} onPress={onPress}>{children}</CallBarButton>
-      <DeviceMenu
-        kind={kind}
-        label={menuLabel}
-        disabled={menuDisabled}
-        className={`grid size-7 shrink-0 place-items-center rounded-full outline-none transition-colors hover:bg-white/[0.08] aria-expanded:bg-white/[0.08] @max-[23rem]:size-6 data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-inset data-[focus-visible=true]:ring-focus ${off ? 'text-danger/70' : 'text-muted hover:text-foreground'}`}
-      />
+    <div data-share-status="" className="flex min-w-0 flex-1 items-center gap-2">
+      <ScreenIcon className="size-5 shrink-0 text-danger" />
+      <div role="status" className="min-w-0 flex-1 text-[13px] leading-4">
+        <bdi className="block truncate font-medium" title={title}>{source || t('voice.controls.screen')}</bdi>
+        <span className="block text-xs text-muted">
+          {t('shell.sidebar.live')} · {t(audio === null ? 'shell.share.noAudio' : audio ? 'shell.share.audioOn' : 'shell.share.audioOff')}
+        </span>
+      </div>
+      {stop && <RoundButton size="sm" label={t('voice.screen.stop')} alert onPress={toggleScreenShare}>
+        <ScreenOffIcon />
+      </RoundButton>}
     </div>
   );
 }
@@ -78,20 +105,18 @@ function ViewToggle({ label, on, onPress }: { label: string; on: boolean; onPres
 }
 
 /** While you share: the stop button and, glued to it, the menu with what else can be done with the share. */
-function ScreenShareControl() {
+function ScreenShareControl({ audio }: { audio: boolean | null }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
-  const [, refresh] = useState(0);
-  const audio = useStore((s) => screenAudioOn(s.room));
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      <CallBarButton pressed label={t('voice.screen.stop')} onPress={toggleScreenShare}>
+      <CallBarButton pressed alert label={t('voice.screen.stop')} onPress={toggleScreenShare}>
         <ScreenOffIcon />
       </CallBarButton>
       <Dropdown isOpen={open} onOpenChange={setOpen}>
         <Dropdown.Trigger
           aria-label={t('voice.screen.menu')}
-          className="grid size-7 shrink-0 place-items-center rounded-full text-foreground/80 outline-none transition-colors hover:bg-white/[0.08] hover:text-foreground aria-expanded:bg-white/[0.08] data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-inset data-[focus-visible=true]:ring-focus"
+          className={deviceButton}
         >
           <ChevronDownIcon className="chevron-flip size-3.5" aria-hidden="true" />
         </Dropdown.Trigger>
@@ -101,7 +126,7 @@ function ScreenShareControl() {
             onAction={(key) => {
               if (key === 'stop') void toggleScreenShare();
               if (key === 'change') void switchScreenSource();
-              if (key === 'audio') void setScreenAudio(!audio).then(() => refresh((n) => n + 1));
+              if (key === 'audio' && audio !== null) void setScreenAudio(!audio);
             }}
           >
             <Dropdown.Item id="stop" textValue={t('voice.screen.stop')} variant="danger">
@@ -110,12 +135,12 @@ function ScreenShareControl() {
             </Dropdown.Item>
             <Dropdown.Item id="change" textValue={t('voice.screen.change')}>
               <Label>{t('voice.screen.change')}</Label>
-              <ComputerDesktopIcon className="ml-auto size-5 text-muted" aria-hidden="true" />
+              <ArrowsRightLeftIcon className="ml-auto size-5 text-muted" aria-hidden="true" />
             </Dropdown.Item>
             {audio !== null && (
-              <Dropdown.Item id="audio" textValue={t('voice.screen.audio')}>
-                <Label>{t('voice.screen.audio')}</Label>
-                <span className="ml-auto grid size-5 place-items-center">{audio && <CheckIcon size={18} />}</span>
+              <Dropdown.Item id="audio" textValue={t(audio ? 'voice.screen.mute' : 'voice.screen.unmute')}>
+                <Label>{t(audio ? 'voice.screen.mute' : 'voice.screen.unmute')}</Label>
+                {audio ? <SpeakerSlashIcon className="ml-auto size-5 text-muted" /> : <SpeakerIcon className="ml-auto size-5 text-muted" />}
               </Dropdown.Item>
             )}
           </Dropdown.Menu>
@@ -137,25 +162,45 @@ export function CallControls({ className = '', channel, viewActions, fullscreen 
   const cameraOn = useStore((s) => s.cameraOn);
   const cameraPending = useStore((s) => s.cameraPending);
   const screenSharing = useStore((s) => s.screenSharing);
-  const myPlaying = useStore((s) => s.myPlaying);
-  const mySounds = useStore((s) => s.mySounds);
+  const mobile = useIsMobile();
+  const audio = useShareAudio();
   const [inviteOpen, setInviteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [device, setDevice] = useState<DeviceKind | null>(null);
+  const [preview, setPreview] = useState(false);
+  const morePanel = useRef<HTMLDivElement>(null);
+  const previousDevice = useRef<DeviceKind | null>(null);
+  useLayoutEffect(() => {
+    if (!moreOpen) {
+      previousDevice.current = null;
+      setDevice(null);
+      return;
+    }
+    const focus = device ? '[data-back]' : previousDevice.current ? `[data-device="${previousDevice.current}"]` : null;
+    if (focus && morePanel.current) {
+      morePanel.current.scrollTop = 0;
+      morePanel.current.querySelector<HTMLButtonElement>(focus)?.focus();
+    }
+    previousDevice.current = device;
+  }, [device, moreOpen]);
   const { showSelf, showNoVideo, set: setView } = useCallView();
-  const [compact, setCompact] = useState(false);
+  // Measure the actual dock area: opening a side chat can make even a desktop call narrow.
+  type Layout = 'narrow' | 'stack' | 'compact' | 'wide';
+  const [layout, setLayout] = useState<Layout>('wide');
+  const compact = layout !== 'wide';
   const toolbar = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const element = toolbar.current;
     if (!element) return;
-    let previous: boolean | undefined;
+    let previous: Layout | undefined;
     const update = (width: number) => {
-      const next = width < 560;
+      const next = width < 348 ? 'narrow' : width < 456 ? 'stack' : width < 696 ? 'compact' : 'wide';
       if (next === previous) return;
       if (previous !== undefined) setMoreOpen(false);
       previous = next;
-      setCompact(next);
+      setLayout(next);
     };
     const style = getComputedStyle(element);
     update(element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
@@ -164,14 +209,20 @@ export function CallControls({ className = '', channel, viewActions, fullscreen 
     return () => observer.disconnect();
   }, []);
 
-  const outputControl = (
-    <DeviceControl kind="audiooutput" label={t(deafened ? 'voice.deafen.off' : 'voice.deafen.on')} menuLabel={t('shell.call.pickOutput')} active={deafened} off={deafened} onPress={toggleDeafen}>
-      {deafened ? <HeadphonesSlashIcon /> : <HeadphonesIcon />}
-    </DeviceControl>
+  const screenAvailable = canShareScreen || screenSharing;
+  const soundInMenu = layout === 'narrow' && screenAvailable;
+  const showShareInfo = screenSharing && (mobile || fullscreen);
+  const detachedActions = fullscreen && !compact ? null : viewActions;
+  const stack = layout === 'narrow' || layout === 'stack' || (showShareInfo && compact);
+  const outputs: [DeviceKind, string, string][] = [
+    ['audioinput', t('voice.devices.mic'), t('shell.call.pickMic')],
+    ['audiooutput', t('voice.devices.output'), t('shell.call.pickOutput')],
+    ['videoinput', t('voice.devices.camera'), t('voice.camera.choose')],
+  ];
+  const deviceMenu = (kind: DeviceKind, label: string) => (
+    <DeviceMenu kind={kind} label={label} disabled={kind === 'videoinput' && cameraPending}
+      className={deviceButton} />
   );
-  const detachedActions = fullscreen ? undefined : viewActions;
-  const screenLabel = t(screenSharing ? 'voice.screen.stop' : 'voice.screen.start');
-  const playingName = myPlaying ? mySounds.find((x) => x.id === myPlaying.soundId)?.name ?? '' : '';
   const openVoiceSettings = () => {
     setMoreOpen(false);
     setSettingsOpen(true);
@@ -183,104 +234,144 @@ export function CallControls({ className = '', channel, viewActions, fullscreen 
 
   return (
     <div ref={toolbar} role="group" aria-label={t('voice.controls.title')} className={`@container shrink-0 px-(--app-pane-inset) py-3 ${className}`}>
-      <div className={`grid grid-cols-2 items-center gap-x-2 gap-y-1 @min-[35rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] ${detachedActions ? '@min-[25rem]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]' : ''}`}>
-        {!fullscreen && !compact && <div className="col-start-1 row-start-1 flex items-center">
-          {channel && <CallBarButton label={t('shell.menu.inviteToRoom')} onPress={openInvite}><UserPlusIcon /></CallBarButton>}
-        </div>}
-        <div className={`col-span-2 col-start-1 flex min-w-0 items-center justify-center gap-2 @max-[23rem]:gap-1 @min-[35rem]:col-span-1 @min-[35rem]:col-start-2 @min-[35rem]:row-start-1 ${detachedActions ? 'row-start-2 @min-[25rem]:col-span-1 @min-[25rem]:col-start-2 @min-[25rem]:row-start-1' : 'row-start-1'}`}>
-          <div data-call-dock className="no-scrollbar min-w-0 overflow-x-auto rounded-full bg-island ring-1 ring-inset ring-separator">
-            <div className="flex w-max items-center gap-1.5 p-1.5 @max-[23rem]:gap-1 @max-[23rem]:p-1">
-              <div role="group" aria-label={t('voice.controls.devices')} className="flex shrink-0 items-center gap-1.5 @max-[23rem]:gap-1">
-                <DeviceControl kind="audioinput" label={t(micOff ? 'voice.mic.unmute' : 'voice.mic.mute')} menuLabel={t('shell.call.pickMic')} active={micOff} off={micOff} onPress={toggleMute}>
+      {(showShareInfo || (stack && detachedActions)) && (
+        <div className="mb-1 flex min-w-0 items-center justify-end gap-1">
+          {showShareInfo && <ShareStatus stop={false} />}
+          {stack && detachedActions}
+        </div>
+      )}
+      <div className="relative flex items-center justify-center gap-1">
+        {!fullscreen && !compact && channel && (
+          <div className="absolute left-0">
+            <CallBarButton label={t('shell.menu.inviteToRoom')} onPress={openInvite}><UserPlusIcon /></CallBarButton>
+          </div>
+        )}
+        <div data-call-dock className="no-scrollbar min-w-0 overflow-x-auto rounded-full bg-island ring-1 ring-inset ring-separator @max-[18.25rem]:[&_.call-control]:size-[14cqw]! @max-[18.25rem]:[&_.call-control]:min-w-0!">
+          <div className="flex w-max items-center gap-1.5 p-1.5 @max-[23rem]:gap-1 @max-[23rem]:p-1">
+            <div role="group" aria-label={t('voice.controls.devices')} className="flex shrink-0 items-center gap-1.5 @max-[23rem]:gap-1">
+              <div className="flex items-center gap-0.5">
+                <CallBarButton label={t(micOff ? 'voice.mic.unmute' : 'voice.mic.mute')} pressed={micOff} alert={micOff} onPress={toggleMute}>
                   {micOff ? <MicSlashIcon /> : <MicIcon />}
-                </DeviceControl>
-                {fullscreen && !compact && (
-                  <CallBarButton label={t(deafened ? 'voice.deafen.off' : 'voice.deafen.on')} pressed={deafened} alert={deafened} onPress={toggleDeafen}>
-                    {deafened ? <HeadphonesSlashIcon /> : <HeadphonesIcon />}
-                  </CallBarButton>
-                )}
-                <DeviceControl kind="videoinput" label={t(cameraOn ? 'voice.camera.off' : 'voice.camera.on')} menuLabel={t('voice.camera.choose')} active={cameraOn} menuDisabled={cameraPending} onPress={toggleCamera}>
-                  {cameraOn ? <VideoCameraIcon /> : <VideoCameraSlashIcon />}
-                </DeviceControl>
+                </CallBarButton>
+                {!compact && deviceMenu('audioinput', t('shell.call.pickMic'))}
               </div>
-              <div role="group" aria-label={t('voice.controls.actions')} className="flex shrink-0 items-center gap-1.5 @max-[23rem]:gap-1">
-                {myPlaying && !compact && (
-                  <CallBarButton label={t('voice.soundboard.stopForCall', { name: playingName })} onPress={() => void stopMySounds()}>
-                    <StopIcon />
-                  </CallBarButton>
-                )}
-                {!compact && canShareScreen && (screenSharing ? <ScreenShareControl /> : (
-                  <CallBarButton label={screenLabel} onPress={toggleScreenShare}>
-                    <ComputerDesktopIcon />
-                  </CallBarButton>
-                ))}
-                <SoundboardButton look="control" stopsPlayback={compact} />
-                <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
-                  <Tooltip delay={250} closeDelay={0}>
-                    <Button
-                      isIconOnly
-                      variant="tertiary"
-                      aria-label={t('voice.controls.more')}
-                      className="call-control aria-expanded:[--button-bg:var(--surface-tertiary)]"
-                    >
-                      <EllipsisHorizontalIcon aria-hidden="true" />
-                    </Button>
-                    <Tooltip.Content placement="top">{t('voice.controls.more')}</Tooltip.Content>
-                  </Tooltip>
-                  <Popover.Content placement="top end" className="w-64 max-w-[calc(100vw-16px)]">
-                    <Popover.Dialog aria-label={t('voice.controls.more')} className="max-h-[calc(100dvh-24px)] overflow-auto p-2">
-                      <div className="flex items-center justify-between gap-2 px-2 text-sm">
-                        <span>{t('voice.controls.sound')}</span>
-                        {outputControl}
-                      </div>
-                      {compact && canShareScreen && (
-                        <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={() => {
-                          setMoreOpen(false);
-                          void toggleScreenShare();
-                        }}>
-                          {screenSharing ? <ScreenOffIcon className="size-5" /> : <ComputerDesktopIcon className="size-5" aria-hidden="true" />}
-                          {screenLabel}
-                        </Button>
-                      )}
-                      {screenSharing && (
-                        <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={() => {
-                          setMoreOpen(false);
-                          void switchScreenSource();
-                        }}>
-                          <ComputerDesktopIcon className="size-5" aria-hidden="true" />
-                          {t('voice.screen.change')}
-                        </Button>
-                      )}
-                      {compact && channel && (
-                        <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={openInvite}>
-                          <UserPlusIcon className="size-5" aria-hidden="true" />
-                          {t('shell.menu.inviteToRoom')}
-                        </Button>
-                      )}
-                      <div role="separator" className="mx-2 my-1 h-px bg-separator" />
-                      <ViewToggle label={t('voice.view.self')} on={showSelf} onPress={() => setView({ showSelf: !showSelf })} />
-                      <ViewToggle label={t('voice.view.noVideo')} on={showNoVideo} onPress={() => setView({ showNoVideo: !showNoVideo })} />
-                      <div role="separator" className="mx-2 my-1 h-px bg-separator" />
-                      <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={openVoiceSettings}>
-                        <Cog6ToothIcon className="size-5" aria-hidden="true" />
-                        {t('voice.controls.settings')}
-                      </Button>
-                    </Popover.Dialog>
-                  </Popover.Content>
-                </Popover>
-                {fullscreen && viewActions}
-                <CallBarButton label={t('voice.leave')} onPress={() => void leaveVoice()} end><PhoneXMarkIcon /></CallBarButton>
+              <div className="flex items-center gap-0.5">
+                <CallBarButton label={t(deafened ? 'voice.deafen.off' : 'voice.deafen.on')} pressed={deafened} alert={deafened} onPress={toggleDeafen}>
+                  {deafened ? <HeadphonesSlashIcon /> : <HeadphonesIcon />}
+                </CallBarButton>
+                {!compact && deviceMenu('audiooutput', t('shell.call.pickOutput'))}
               </div>
+              <div className="flex items-center gap-0.5">
+                <CallBarButton label={t(cameraPending ? 'voice.camera.cancel' : cameraOn ? 'voice.camera.off' : 'voice.camera.on')} pressed={cameraOn && !cameraPending} onPress={toggleCamera}>
+                  {cameraPending ? <ClockIcon aria-hidden="true" /> : cameraOn ? <VideoIcon /> : <VideoSlashIcon />}
+                </CallBarButton>
+                {!compact && deviceMenu('videoinput', t('voice.camera.choose'))}
+              </div>
+            </div>
+            <div role="group" aria-label={t('voice.controls.actions')} className="flex shrink-0 items-center gap-1.5 @max-[23rem]:gap-1">
+              {screenSharing ? (
+                compact ? <CallBarButton pressed alert label={t('voice.screen.stop')} onPress={toggleScreenShare}><ScreenOffIcon /></CallBarButton> : <ScreenShareControl audio={audio} />
+              ) : canShareScreen && (
+                <CallBarButton label={t('voice.screen.start')} hint={t('shell.share.target')} onPress={toggleScreenShare}>
+                  <ScreenShareIcon />
+                </CallBarButton>
+              )}
+              {!soundInMenu && <SoundboardButton look="control" stopsPlayback />}
+              <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
+                <Tooltip delay={250} closeDelay={0}>
+                  <Button
+                    isIconOnly
+                    variant="tertiary"
+                    aria-label={t('voice.controls.more')}
+                    className="call-control aria-expanded:[--button-bg:var(--surface-tertiary)]"
+                  >
+                    <EllipsisHorizontalIcon aria-hidden="true" />
+                  </Button>
+                  <Tooltip.Content placement="top">{t('voice.controls.more')}</Tooltip.Content>
+                </Tooltip>
+                <Popover.Content placement="top end" className="w-72 max-w-[calc(100vw-16px)]">
+                  <Popover.Dialog aria-label={t('voice.controls.more')} className="p-0">
+                    <div ref={morePanel} className="max-h-[calc(100dvh-32px)] overflow-y-auto overscroll-contain p-1.5">
+                    {device ? (
+                      <>
+                        <button type="button" data-back="" aria-label={t('shell.header.back')} onClick={() => setDevice(null)}
+                          className="flex w-full items-center gap-2 rounded-full px-2 py-2 text-sm font-medium hover:bg-default focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
+                          <ChevronLeftIcon aria-hidden="true" className="size-4" />
+                          {t('shell.header.back')}
+                        </button>
+                        <div role="separator" className="my-1 h-px bg-separator" />
+                        <DevicePanel kind={device} onSettings={openVoiceSettings} onPreview={() => { setMoreOpen(false); setPreview(true); }} />
+                      </>
+                    ) : (
+                      <>
+                        {compact && screenSharing && (
+                          <>
+                            <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={() => {
+                              setMoreOpen(false);
+                              void switchScreenSource();
+                            }}>
+                              <ArrowsRightLeftIcon className="size-5" aria-hidden="true" />
+                              {t('voice.screen.change')}
+                            </Button>
+                            {audio !== null && (
+                              <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={() => void setScreenAudio(!audio)}>
+                                {audio ? <SpeakerSlashIcon size={20} /> : <SpeakerIcon size={20} />}
+                                {t(audio ? 'voice.screen.mute' : 'voice.screen.unmute')}
+                              </Button>
+                            )}
+                            <div role="separator" className="mx-2 my-1 h-px bg-separator" />
+                          </>
+                        )}
+                        {compact && outputs.map(([kind, title, label]) => (
+                          <Button key={kind} data-device={kind} aria-label={label} variant="ghost"
+                            className="w-full justify-between rounded-full px-3" isDisabled={kind === 'videoinput' && cameraPending}
+                            onPress={() => setDevice(kind)}>
+                            <span className="flex items-center gap-2">
+                              {kind === 'audioinput' ? <MicIcon /> : kind === 'audiooutput' ? <HeadphonesIcon /> : <VideoIcon />}
+                              {title}
+                            </span>
+                            <ChevronRightIcon aria-hidden="true" className="size-4 text-muted" />
+                          </Button>
+                        ))}
+                        {soundInMenu && (
+                          <div className="flex items-center justify-between gap-2 px-3 text-sm">
+                            <span>{t('voice.soundboard.label')}</span>
+                            <SoundboardButton look="control" stopsPlayback />
+                          </div>
+                        )}
+                        {compact && channel && (
+                          <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={openInvite}>
+                            <UserPlusIcon className="size-5" aria-hidden="true" />
+                            {t('shell.menu.inviteToRoom')}
+                          </Button>
+                        )}
+                        {compact && <div role="separator" className="mx-2 my-1 h-px bg-separator" />}
+                        <ViewToggle label={t('voice.view.self')} on={showSelf} onPress={() => setView({ showSelf: !showSelf })} />
+                        <ViewToggle label={t('voice.view.noVideo')} on={showNoVideo} onPress={() => setView({ showNoVideo: !showNoVideo })} />
+                        <div role="separator" className="mx-2 my-1 h-px bg-separator" />
+                        <Button variant="ghost" className="w-full justify-start rounded-full px-3" onPress={openVoiceSettings}>
+                          <Cog6ToothIcon className="size-5" aria-hidden="true" />
+                          {t('voice.controls.settings')}
+                        </Button>
+                      </>
+                    )}
+                    </div>
+                  </Popover.Dialog>
+                </Popover.Content>
+              </Popover>
+              {fullscreen && !compact && viewActions}
+              <CallBarButton label={t('voice.leave')} onPress={() => void leaveVoice()} end><PhoneDownIcon /></CallBarButton>
             </div>
           </div>
         </div>
-        {detachedActions && (
-          <div className="col-span-2 col-start-1 row-start-1 flex min-h-9 items-center justify-end @min-[25rem]:col-span-1 @min-[25rem]:col-start-3">
+        {!stack && detachedActions && (
+          <div className={`flex items-center ${compact ? '' : 'absolute right-0'}`}>
             {detachedActions}
           </div>
         )}
       </div>
       {inviteOpen && channel && <InviteToRoom channel={channel} onClose={() => setInviteOpen(false)} />}
+      {preview && <CameraPreview onClose={() => setPreview(false)} />}
       {settingsOpen && <SettingsDialog start="voice" onClose={() => setSettingsOpen(false)} />}
     </div>
   );

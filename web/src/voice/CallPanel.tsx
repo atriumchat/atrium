@@ -6,6 +6,8 @@ import { Track } from 'livekit-client';
 import { dmTitle, useStore } from '../store';
 import { declineCall, ringAgain } from '../socket';
 import { joinVoice } from './voice';
+import { useCallBackground } from './background';
+import { useRoomSwitch } from './roomSwitch';
 import { startRing } from './sounds';
 import { desktop } from '../desktop';
 import type { CallState, Dm } from '../types';
@@ -16,7 +18,8 @@ import { CallDuration } from './CallDuration';
 import { useIsMobile, useMediaQuery } from '../hooks';
 import { MediaStage, useLiveVideo } from './VoiceView';
 import { CallControls } from './CallControls';
-import { PhoneDownIcon, PhoneIcon, SignalIcon, VideoIcon } from '../ui/icons';
+import { PhoneArrowUpRightIcon } from '@heroicons/react/24/solid';
+import { PhoneDownIcon, PhoneIcon, RefreshIcon, VideoIcon } from '../ui/icons';
 import { t as tr, useT } from '../i18n';
 
 /**
@@ -30,7 +33,8 @@ export function CallButtons({ dm }: { dm: Dm }) {
   const incoming = useStore((s) => !!s.me && !!s.calls[dm.id]?.ringing.includes(s.me.id));
   if (inThisCall || incoming) return null;
   const label = t('voice.call.start');
-  const camera = <button type="button" className="header-action" aria-label={t('voice.call.video')} onClick={() => joinVoice(dm.id, { video: true })}><VideoIcon /></button>;
+  const cameraLabel = t(live ? 'voice.call.joinVideo' : 'voice.call.video');
+  const camera = <button type="button" className="header-action" aria-label={cameraLabel} title={cameraLabel} onClick={() => joinVoice(dm.id, { video: true })}><VideoIcon /></button>;
   if (live) return camera;
   return (
     <>
@@ -42,7 +46,7 @@ export function CallButtons({ dm }: { dm: Dm }) {
         <PhoneIcon size={16} />
         {label}
       </button>
-      <button type="button" className="header-action @min-[38rem]/chat-header:hidden!" aria-label={label} onClick={() => joinVoice(dm.id)}><PhoneIcon /></button>
+      <button type="button" className="header-action @min-[38rem]/chat-header:hidden!" aria-label={label} title={label} onClick={() => joinVoice(dm.id)}><PhoneIcon /></button>
       {camera}
     </>
   );
@@ -80,7 +84,7 @@ function LiveCall({ dm, call }: { dm: Dm; call: CallState | undefined }) {
 
   const controls = (viewActions?: ReactNode, fullscreen?: boolean) => (
     <>
-      {/* Status sits right above the controls, Discord-style: signal bars + what's going on. */}
+      {/* Call state is separate from the measured connection quality. */}
       {!fullscreen && <div className="flex items-center justify-center gap-3 pt-3 text-[13px]">
         <CallStatus tone={alone && !ringing ? 'idle' : alone ? 'ringing' : 'live'}>
           {alone && ringing ? t('voice.call.ringing') : alone ? t('voice.call.noAnswer') : <>{t('voice.call.title')} · <CallDuration /></>}
@@ -109,12 +113,13 @@ function LiveCall({ dm, call }: { dm: Dm; call: CallState | undefined }) {
   );
 }
 
-/** Signal bars and a status line: green while talking, pulsing while ringing, grey when nobody's there. */
-function CallStatus({ tone, children }: { tone: 'live' | 'ringing' | 'idle'; children: ReactNode }) {
-  const color = tone === 'idle' ? 'text-muted' : 'text-success';
+function CallStatus({ tone, children }: { tone: 'live' | 'ringing' | 'connecting' | 'idle'; children: ReactNode }) {
+  const color = tone === 'idle' ? 'text-muted' : tone === 'connecting' ? 'text-warning' : 'text-success';
   return (
     <span className={`flex items-center gap-1.5 font-medium tabular-nums ${color}`}>
-      <SignalIcon size={16} className={tone === 'ringing' ? 'animate-pulse' : ''} />
+      {tone === 'ringing' ? <PhoneArrowUpRightIcon className="size-4" aria-hidden="true" />
+        : tone === 'connecting' ? <RefreshIcon size={16} />
+        : tone === 'idle' ? <PhoneDownIcon size={16} /> : <PhoneIcon size={16} />}
       {children}
     </span>
   );
@@ -127,7 +132,7 @@ function CallPreview({ dm, call, connecting }: { dm: Dm; call: CallState | undef
     <div className="flex flex-col items-center pb-5">
       <CallBubbles dm={dm} call={call} live={false} />
       <div className="pb-4 text-[13px]">
-        <CallStatus tone={connecting ? 'ringing' : 'live'}>
+        <CallStatus tone={connecting ? 'connecting' : 'live'}>
           {connecting ? t('voice.call.connecting') : <>{t('voice.call.ongoing')} · <CallDuration since={call?.startedAt} /></>}
         </CallStatus>
       </div>
@@ -148,7 +153,8 @@ function CallPreview({ dm, call, connecting }: { dm: Dm; call: CallState | undef
  * the peanut once three or more are in a group call.
  */
 function CallBubbles({ dm, call, live }: { dm: Dm; call: CallState | undefined; live: boolean }) {
-  const speaking = useStore((s) => s.speaking);
+  const background = useCallBackground();
+  const speaking = useStore((s) => live && !background ? s.speaking : null);
   const present = call?.participants ?? [];
   const ringing = (call?.ringing ?? []).filter((id) => !present.some((p) => p.userId === id));
   const people = [
@@ -162,7 +168,7 @@ function CallBubbles({ dm, call, live }: { dm: Dm; call: CallState | undefined; 
   const Layout = !group ? BubblePair : live && mobile && people.length <= 9 ? BubbleCloud : BubblePeanut;
   return (
     <div className={`flex w-full max-h-[max(6rem,100dvh-21rem)] px-6 pt-2 ${group ? 'h-[300px]' : 'h-[230px]'}`}>
-      <Layout people={people} speaking={live ? speaking : []} live={live} />
+      <Layout people={people} speaking={speaking ?? []} live={live} />
     </div>
   );
 }
@@ -176,6 +182,7 @@ export function IncomingCall() {
   );
   const dm = useStore((s) => (call ? s.dms.find((d) => d.id === call.dmId) : undefined));
   const users = useStore((s) => s.users);
+  const request = useRoomSwitch();
   const dialog = useRef<HTMLDialogElement>(null);
   const small = useMediaQuery('(max-height: 26rem)');
   const size = small ? 60 : 104;
@@ -190,7 +197,29 @@ export function IncomingCall() {
       modal.close();
       if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
     };
-  }, [dm?.id]);
+  }, [dm?.id, request]);
+  if (request) {
+    return createPortal(
+      <dialog ref={dialog} role="alertdialog" aria-modal="true" aria-labelledby="share-switch-title"
+        aria-describedby="share-switch-body" data-room-switch=""
+        onCancel={(event) => { event.preventDefault(); request.answer(false); }}
+        className="m-auto w-[min(24rem,100vw-2rem)] rounded-panel bg-island p-5 text-foreground shadow-2xl backdrop:bg-black/70">
+        <h2 id="share-switch-title" tabIndex={-1} className="wrap-anywhere text-xl font-semibold outline-none">
+          {t('shell.share.switchTitle', { name: request.destination })}
+        </h2>
+        <p id="share-switch-body" className="mt-2 text-sm text-muted">{t('shell.share.switchBody')}</p>
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <button type="button" className="min-h-10 rounded-full bg-default px-4 text-sm font-medium hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-focus" onClick={() => request.answer(false)}>
+            {t('shell.share.stay')}
+          </button>
+          <button type="button" className="min-h-10 rounded-full bg-foreground px-4 text-sm font-medium text-background hover:opacity-90 focus-visible:ring-2 focus-visible:ring-focus" onClick={() => request.answer(true)}>
+            {t('shell.share.switch')}
+          </button>
+        </div>
+      </dialog>,
+      document.body,
+    );
+  }
   if (!call || !dm) return null;
 
   const caller = users[call.participants[0]?.userId ?? ''];

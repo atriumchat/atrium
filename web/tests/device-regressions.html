@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<meta charset="utf-8">
+<title>Atrium device checks</title>
+<button id="run" disabled>Run checks</button>
+<pre id="output" aria-live="polite" style="height:5rem;overflow:auto"></pre>
+<div id="root"></div>
+<script type="module">
+import { createElement as h, Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Track } from 'livekit-client';
+import { useStore } from '/src/store/index.ts';
+import { t } from '/src/i18n/index.ts';
+import { applyTokens } from '/src/applyTokens.ts';
+import { VoiceSettings } from '/src/voice/VoiceSettings.tsx';
+import { ConnectionSignal } from '/src/voice/Bypass.tsx';
+import { DeviceRecovery } from '/src/voice/Recovery.tsx';
+import { MicMenu } from '/src/voice/MicMenu.tsx';
+import { chooseProfile } from '/src/voice/profiles.ts';
+import { CameraPreview } from '/src/voice/CameraPreview.tsx';
+import { closeCallOutput, openCallOutput } from '/src/voice/output.ts';
+import { deviceChoice, getPreferredDevice, refreshDevices, resolveDeviceForCall, setPreferredDevice } from '/src/voice/devices.ts';
+import '@fontsource-variable/onest';
+import '/src/index.css';
+
+applyTokens();
+const run = document.querySelector('#run');
+const output = document.querySelector('#output');
+const root = document.querySelector('#root');
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+function check(ok, message) {
+  if (!ok) throw Error(message);
+  output.textContent += 'PASS ' + message + '\n';
+}
+async function waitFor(fn, message) {
+  for (let tries = 0; tries < 120; tries++) {
+    if (fn()) return;
+    await sleep(20);
+  }
+  throw Error('Timed out: ' + message);
+}
+const item = (kind, deviceId, label, groupId = deviceId) => ({ kind, deviceId, groupId, label });
+const mic = item('audioinput', 'internal', 'Built-in Mic');
+const headset = item('audioinput', 'usb', 'USB headset');
+const devices = [
+  item('audioinput', 'default', 'Default — Built-in Mic', 'internal'), mic, headset,
+  item('audiooutput', 'default', 'Default — Mac speakers', 'speakers'),
+  item('audiooutput', 'speakers', 'Mac speakers'),
+];
+const has = (key) => root.innerText.includes(t(key));
+run.onclick = async () => {
+  run.disabled = true;
+  const before = useStore.getState();
+  const original = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const storage = ['hangout_mic','hangout_speaker'].map(key => [key, localStorage.getItem(key)]);
+  const media = new EventTarget();
+  let list = devices, captures = 0, selections = 0, reads = 0;
+  media.getUserMedia = async () => { captures++; throw Error('Unexpected microphone request'); };
+  media.enumerateDevices = async () => { reads++; return list; };
+  const page = createRoot(root);
+  let stream, oscillator, camera;
+  try {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: media });
+    localStorage.setItem('hangout_mic', 'usb');
+    localStorage.setItem('hangout_speaker', 'absent');
+    check(!deviceChoice({devices: []}, 'audioinput').options.some(d => d.id === 'usb'), 'stale id is not a selectable device');
+    check(deviceChoice({devices: []}, 'audioinput').issue === 'settings.device.empty', 'empty device list');
+    check(deviceChoice({devices: [], mic: 'denied'}, 'audioinput').issue === 'voice.devices.denied', 'denied microphone');
+    check(deviceChoice({devices: [item('audioinput','','')]}, 'audioinput').issue === 'voice.devices.private', 'hidden device labels');
+    check(deviceChoice({failure:'failed'}, 'audioinput').issue === 'voice.devices.failed', 'enumeration failure');
+    check(deviceChoice({devices}, 'audioinput').options[0].name.includes(mic.label), 'system alias includes its physical device');
+    check(await resolveDeviceForCall('audiooutput') === undefined && getPreferredDevice('audiooutput') === 'absent', 'missing sink ignored on join, preference kept');
+    localStorage.removeItem('hangout_speaker');
+    useStore.setState({ voicePrefs: { ...before.voicePrefs, noise: 'browser', autoSensitivity: false, sensitivity: -100, ptt: false } });
+    const savedPrefs = localStorage.getItem('atrium_voice_prefs');
+    useStore.setState({ voicePrefs: { ...useStore.getState().voicePrefs, ptt: true } });
+    chooseProfile('studio');
+    chooseProfile('isolation');
+    chooseProfile('custom');
+    check(useStore.getState().voicePrefs.ptt && !useStore.getState().pttDown, 'switching profiles keeps push-to-talk closed');
+    if (savedPrefs == null) localStorage.removeItem('atrium_voice_prefs');
+    else localStorage.setItem('atrium_voice_prefs',savedPrefs);
+    useStore.setState({ voicePrefs: { ...useStore.getState().voicePrefs, ptt:false } });
+    for (const [quality, bars] of [['good', 3], ['fair', 2], ['bad', 1], ['unknown', 0]]) {
+      page.render(h(ConnectionSignal, { stats: bars ? { quality } : null, connected: true }));
+      const label = t('voice.quality.' + quality);
+      await waitFor(() => root.querySelector('svg[role="img"]')?.getAttribute('aria-label') === label, label);
+      const levels = [...root.querySelectorAll('svg rect')];
+      check(levels.length === 3 && levels.every(bar => getComputedStyle(bar).fill !== 'none'), 'all signal bars have a solid fill');
+      const active = levels.filter(bar => {
+        const style = getComputedStyle(bar);
+        return style.opacity === '1';
+      });
+      check(active.length === bars, quality + ' signal shows ' + bars + ' active bars');
+    }
+    page.render(h(Fragment, null, h(DeviceRecovery), h(MicMenu, { label:'Open audio' }),
+      h(MicMenu, { label:'Open output', kind:'audiooutput' }), h(VoiceSettings)));
+    await waitFor(() => root.innerText.includes(headset.label), 'saved device');
+    root.querySelector('[aria-label="Open audio"]').click();
+    await waitFor(() => !!document.querySelector('[role="dialog"]'), 'open fast device picker');
+    const panel = () => document.querySelector('[data-device-panel]');
+    await waitFor(() => panel()?.innerText.includes(t('voice.profile.title')), 'input and profile menu');
+    check(panel().innerText.includes(t('voice.menu.inputVolume')) && !panel().innerText.includes(t('voice.menu.outputVolume')), 'input menu only controls the microphone');
+    document.querySelector('[role="dialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await waitFor(() => !document.querySelector('[role="dialog"]'), 'close input menu');
+    root.querySelector('[aria-label="Open output"]').click();
+    await waitFor(() => panel()?.innerText.includes(t('voice.menu.outputVolume')), 'speaker volume menu');
+    check(!panel().innerText.includes(t('voice.menu.inputVolume')) && panel().innerText.includes(t('voice.controls.settings')), 'output menu has speaker controls and settings');
+    check(captures === 0, 'settings and quick menu never request a microphone');
+    document.querySelector('[role="dialog"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await waitFor(() => !document.querySelector('[role="dialog"]'), 'close fast device picker');
+    list = devices.filter(d => d !== headset);
+    media.dispatchEvent(new Event('devicechange'));
+    await waitFor(() => has('voice.devices.unavailable') && has('voice.devices.useDefault'), 'one-click recovery');
+    check(getPreferredDevice('audioinput') === 'usb' && root.innerText.includes(headset.label), 'disconnect keeps last known name and id');
+    list = devices;
+    media.dispatchEvent(new Event('devicechange'));
+    await waitFor(() => !has('voice.devices.unavailable'), 'reconnect clears warning');
+    const ctx = openCallOutput();
+    await ctx.resume();
+    oscillator = ctx.createOscillator();
+    const destination = ctx.createMediaStreamDestination();
+    oscillator.connect(destination);
+    oscillator.start();
+    stream = destination.stream;
+    const track = stream.getAudioTracks()[0];
+    const pub = { track: { mediaStreamTrack: track, sender: {track}, getSourceTrackSettings: () => ({ deviceId: 'internal' }) } };
+    const room = {
+      localParticipant: { getTrackPublication: source => source === Track.Source.Microphone ? pub : undefined },
+      switchActiveDevice: async (kind, id) => { selections++; return id === 'default'; },
+    };
+    useStore.setState({ room, voiceStatus: 'connected', muted: false, deafened: false });
+    await waitFor(() => has('voice.devices.useSaved'), 'actual route differs from preferred input');
+    await waitFor(() => Number(root.querySelector('[role="meter"]')?.ariaValueNow) > 0, 'in-call audio level');
+    check(captures === 0 && selections === 0, 'active level reads existing track without switching devices');
+    list = devices.filter(d => d !== headset);
+    await refreshDevices();
+    await waitFor(() => has('voice.devices.useDefault'), 'connected fallback');
+    [...root.querySelectorAll('button')].find(btn => btn.textContent.includes(t('voice.devices.useDefault'))).click();
+    await waitFor(() => !getPreferredDevice('audioinput') && !has('voice.devices.useDefault'), 'system default applied');
+    check(selections === 1 && track.readyState === 'live', 'one switch, existing track still live');
+    check(!await setPreferredDevice('audioinput', 'missing') && !getPreferredDevice('audioinput'), 'rejected switch never becomes a preference');
+    useStore.setState({ muted: true });
+    await waitFor(() => has('voice.micTest.muted'), 'mute explanation');
+    check(Number(root.querySelector('[role="meter"]').ariaValueNow) === 0 && captures === 0, 'no test playback or capture while muted');
+    let sink = '';
+    Object.defineProperties(ctx, {
+      sinkId: { configurable:true, get:() => sink },
+      setSinkId: { configurable:true, value:async id => {
+        if (id === 'gone') throw new DOMException('Output lost','NotFoundError');
+        sink = id;
+      } },
+    });
+    const selectionsBefore = selections;
+    check(!await setPreferredDevice('audiooutput', 'gone') && selections === selectionsBefore, 'a failed Web Audio sink never reaches the SDK');
+    check(!await setPreferredDevice('audiooutput', 'speakers') && sink === '' && !getPreferredDevice('audiooutput'), 'a failed SDK update restores the previous sink');
+    const canvas = document.createElement('canvas');
+    canvas.getContext('2d').fillRect(0,0,20,20);
+    camera = canvas.captureStream(1).getVideoTracks()[0];
+    room.localParticipant.getTrackPublication = source => source === Track.Source.Camera ? { track: { mediaStreamTrack: camera } } : pub;
+    useStore.setState({ cameraOn: true });
+    page.render(h(CameraPreview, { onClose() {} }));
+    await waitFor(() => document.querySelector('video')?.srcObject?.getVideoTracks()[0] === camera, 'preview active camera');
+    let complete;
+    room.switchActiveDevice = () => new Promise(resolve => { complete = resolve; });
+    const delayed = setPreferredDevice('audioinput', 'internal');
+    check(!await setPreferredDevice('audioinput', 'usb'), 'overlapping switches cannot race a pending change');
+    page.unmount();
+    check(captures === 0 && camera.readyState === 'live', 'camera preview reuses and preserves the published track');
+    useStore.setState({ room: null, voiceStatus: 'idle', cameraOn: false });
+    complete(true);
+    check(!await delayed && !getPreferredDevice('audioinput'), 'late response from a previous call cannot overwrite preferences');
+    const baseline = reads;
+    media.dispatchEvent(new Event('devicechange'));
+    await sleep(250);
+    check(reads === baseline && track.readyState === 'live', 'cleanup disconnects only the observers');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    output.textContent += String(error.stack ?? error);
+    document.body.dataset.result = 'fail';
+  } finally {
+    if (root.childNodes.length) page.unmount();
+    useStore.setState(before);
+    oscillator?.stop();
+    camera?.stop();
+    stream?.getTracks().forEach(track => track.stop());
+    closeCallOutput();
+    if (original) Object.defineProperty(navigator, 'mediaDevices', original);
+    else delete navigator.mediaDevices;
+    for (const [key, value] of storage) value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value);
+    run.disabled = false;
+  }
+};
+run.disabled = false;
+</script>
+</html>

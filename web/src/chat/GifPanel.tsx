@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Spinner } from '@heroui/react';
-import { ArrowLeftIcon, ArrowTrendingUpIcon, MagnifyingGlassIcon, StarIcon } from '@heroicons/react/24/outline';
+import { ArrowLeftIcon, ArrowTrendingUpIcon, MagnifyingGlassIcon } from '@heroicons/react/24/solid';
+import { StarFilledIcon, StarIcon } from '../ui/icons';
 import { useT } from '../i18n';
 import { useStore } from '../store';
 import { pickerSearch } from '../ui/EmojiPicker';
@@ -100,7 +101,7 @@ export function GifPanel({ apiKey, onPick }: { apiKey: string; onPick: (gif: Gif
       <div className="min-h-0 flex-1 overflow-y-auto p-3" aria-busy={state === 'loading'}>
         {home ? (
           <div className="grid grid-cols-2 gap-2">
-            <CategoryCard label={t('chat.gif.favorites')} icon={<StarIcon className="size-4" />} onPress={() => reset('favorites')} />
+            <CategoryCard label={t('chat.gif.favorites')} icon={<StarFilledIcon size={16} />} onPress={() => reset('favorites')} />
             <CategoryCard label={t('chat.gif.trending')} icon={<ArrowTrendingUpIcon className="size-4" />} image={trendingCover?.preview} credit={trendingCover?.credit} onPress={() => reset('trending')} />
             {categoryCards.map(({ query, preview }) => {
               const translated = fallbackCategories.find((item) => item.query === query);
@@ -159,9 +160,10 @@ export function toggleFavorite(ids: string[], id: string) {
 
 export function FavoriteGifButton({ saved, onPress }: { saved: boolean; onPress: () => void }) {
   const { t } = useT();
+  const label = t(saved ? 'chat.gif.unfavorite' : 'chat.gif.favorite');
   return (
-    <Button variant="ghost" isIconOnly aria-label={t(saved ? 'chat.gif.unfavorite' : 'chat.gif.favorite')} aria-pressed={saved} onPress={onPress} className={`absolute right-1 top-1 size-8 min-w-8 rounded-full bg-black/75 p-0 text-white hover:bg-black motion-safe:transition-opacity ${saved ? 'opacity-100' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100'}`}>
-      <StarIcon className={`size-4 ${saved ? 'fill-current' : ''}`} />
+    <Button variant="ghost" isIconOnly aria-label={label} aria-pressed={saved} onPress={onPress} className={`absolute right-1 top-1 size-8 min-w-8 rounded-full bg-black/75 p-0 text-white hover:bg-black motion-safe:transition-opacity ${saved ? 'opacity-100' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100'}`}>
+      {saved ? <StarFilledIcon size={16} /> : <StarIcon size={16} />}
     </Button>
   );
 }

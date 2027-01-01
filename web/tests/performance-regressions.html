@@ -1,0 +1,175 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Background call regressions</title>
+<button id="run" disabled>Run</button><pre></pre>
+<script type="module">
+  const run = document.getElementById('run');
+  const log = document.querySelector('pre');
+  let checks = 0;
+  function check(ok, description) {
+    if (!ok) throw Error(description);
+    log.textContent += 'PASS ' + description + '\n';
+    checks++;
+  }
+  const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+  let hide;
+  window.atriumDesktop = { platform: 'darwin', onWindowHidden(callback) { hide = callback; } };
+  const { useStore } = await import('/src/store/index.ts');
+  const { api } = await import('/src/api.ts');
+  const { initSoundboard, soundDuration, previewSound } = await import('/src/voice/soundboard.ts');
+  const { pauseVideoOffscreen } = await import('/src/voice/offscreen.ts');
+  const { openCallOutput, monitorCallOutput, closeCallOutput, outputGlitchMs } = await import('/src/voice/output.ts');
+  const { RoomEvent } = await import('livekit-client');
+  const { createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { useCallStats } = await import('/src/voice/stats.ts');
+  const { getUserVolume, setUserVolume, toggleUserMute } = await import('/src/voice/devices.ts');
+  class TestAudio extends EventTarget {
+    constructor(options) { super(); this.hint = options?.latencyHint; }
+    currentTime = 0;
+    state = 'running';
+    playbackStats = { underrunDuration: 0 };
+    async decodeAudioData() { return { length: 480000, numberOfChannels: 2, duration: 10 }; }
+    async close() { this.state = 'closed'; }
+    suspensions = 0;
+    async suspend() { this.state = 'suspended'; this.suspensions++; }
+    async resume() { this.state = 'running'; }
+  }
+  async function test() {
+    window.AudioContext = TestAudio;
+    const clips = Array.from({ length: 9 }, (_, i) => ({ id: String(i), userId: 'peer', url: '/clip/'+i, volume: 1, durationMs: 10000 }));
+    const cached = () => clips.filter(c => soundDuration(c.url) !== undefined).length;
+    let requests = 0, release;
+    api.sounds = async () => [];
+    api.roomSounds = async () => clips;
+    window.fetch = async url => {
+      if (!String(url).startsWith('/clip/')) return new Response('', {status: 404});
+      requests++;
+      if (url === clips[8].url) await new Promise(resolve => { release = resolve; });
+      return new Response(new Uint8Array([1]));
+    };
+    initSoundboard();
+    useStore.setState({ voiceStatus: 'connected', voiceChannelId: 'demo', voiceState: [{ channelId:'demo',kind:'channel',userId:'peer' }] });
+    await wait(400);
+    check(requests === 0, 'Joining does not preload soundboard media');
+    for (const clip of clips.slice(0, 8)) {
+      previewSound(clip).stop();
+      await wait();
+    }
+    check(requests === 8 && cached() === 4 && !soundDuration(clips[0].url), 'Decoded clips evict oldest buffers at 16 MiB');
+    const changes = [];
+    const track = (kind, element) => ({
+      isSubscribed:true, isDesired:true, kind, videoTrack: { attachedElements: [element] },
+      setEnabled(value) { changes.push([kind, value]); }, emitTrackUpdate() {},
+    });
+    const publications = new Map([
+      ['mic', track('audio', { ownerDocument: document })],
+      ['video', track('video', { ownerDocument: document })],
+      ['popup', track('video', { ownerDocument: {} })],
+    ]);
+    let disconnect, unsubscribe, restarts = 0;
+    const room = {
+      canPlaybackAudio: true, remoteParticipants: new Map([['peer', { trackPublications: publications }]]),
+      on(event, fn) { if (event === RoomEvent.TrackUnsubscribed) unsubscribe = fn; return this; }, off() { return this; }, once(name, fn) { if (name === RoomEvent.Disconnected) disconnect = fn; return this; },
+      async startAudio() { restarts++; }, localParticipant: {},
+    };
+    pauseVideoOffscreen(room);
+    hide(true);
+    check(cached() === 1, 'Hidden window keeps at most 4 MiB of cached clips');
+    hide(false);
+    check(JSON.stringify(changes) === '[["video",false],["video",true]]', 'Hide and restore affects only in-window video');
+    const video = publications.get('video');
+    let updates = 0;
+    video.setEnabled = (enabled) => { video.requestedDisabled = !enabled; };
+    video.emitTrackUpdate = () => updates++;
+    hide(true);
+    check(video.requestedDisabled === true, 'Background pause goes to the video publication');
+    hide(false);
+    check(video.requestedDisabled === undefined && updates === 1, 'Restoring adaptive video sends just one update');
+    hide(true);
+    unsubscribe(null, video);
+    check(video.requestedDisabled === undefined, 'Resubscription cannot inherit a hidden-window pause');
+    disconnect();
+    hide(false);
+    check(changes.length === 2, 'A disconnected room no longer reacts to visibility');
+    previewSound(clips[8]).stop();
+    useStore.setState({ voiceChannelId: null, voiceStatus: 'idle' });
+    release();
+    await wait();
+    check(cached() === 0, 'Leaving clears the cache and rejects late results');
+
+    const statsRoot = createRoot(document.createElement('div'));
+    let stats, reads = 0, resolveSlow;
+    function Signal() { stats = useCallStats(); return null; }
+    const samples = new Map([['pair', { type: 'candidate-pair', state: 'succeeded', nominated: true, currentRoundTripTime: 0.01 }]]);
+    room.engine = { pcManager: { subscriber: { getStats: async () => ++reads === 1 ? samples : new Promise(resolve => { resolveSlow = resolve; }) } } };
+    useStore.setState({ room, voiceStatus: 'connected' });
+    statsRoot.render(createElement(Signal));
+    for (let i = 0; i < 80 && !stats; i++) await wait(10);
+    check(stats?.quality === 'good', 'Initial measurement is shown');
+    hide(true); await wait();
+    check(stats === null && reads === 1, 'Hiding clears stale measurements and stops polling');
+    hide(false); await wait();
+    check(stats === null && reads === 2, 'Restored window waits for new data');
+    useStore.setState({ room: null, voiceStatus: 'idle' });
+    resolveSlow(samples); await wait();
+    check(stats === null, 'A late sample cannot restore a finished call');
+    statsRoot.unmount();
+
+    const ctx = openCallOutput();
+    useStore.setState({ room, deafened: true });
+    let tick;
+    const interval = window.setInterval;
+    try {
+      window.setInterval = fn => { tick = fn; return 0; };
+      monitorCallOutput(room);
+    } finally { window.setInterval = interval; }
+    ctx.state = 'suspended';
+    ctx.dispatchEvent(new Event('statechange'));
+    check(restarts === 0 && ctx.state === 'suspended', 'Never force audio on while deafened');
+    useStore.setState({ deafened: false });
+    tick();
+    check(restarts === 1 && ctx.state === 'running', 'Resume the existing output after interruption');
+    for (let i=1; i<=2; i++) {
+      ctx.currentTime += 2;
+      ctx.playbackStats.underrunDuration = i * 0.05;
+      tick();
+    }
+    check(outputGlitchMs() === 100 && outputGlitchMs() === 0, 'Monitoring does not consume quality report counters');
+    const next = openCallOutput();
+    check(ctx.hint === 0.02 && next.hint === 0.04, 'Repeated underruns request more headroom only at the next join');
+    ctx.dispatchEvent(new Event('statechange'));
+    check(restarts === 1, 'No state notifications from the previous call');
+    try {
+      window.setInterval = fn => { tick = fn; return 0; };
+      monitorCallOutput(room);
+    } finally { window.setInterval = interval; }
+    tick();
+    check(!next.suspensions, 'One delayed sample cannot restart a running context');
+    tick();
+    await wait();
+    check(next.suspensions === 1 && restarts === 2 && next.state === 'running', 'A frozen running clock cycles the existing output');
+    tick();
+    check(next.suspensions === 1 && restarts === 2, 'Repeated stalls respect the restart cooldown');
+    closeCallOutput();
+    useStore.setState({ room: null });
+    setUserVolume('peer', 1.75);
+    toggleUserMute('peer');
+    const { resetStore } = await import('/src/store/index.ts');
+    resetStore();
+    check(getUserVolume('peer') === 1, 'A local mute does not leak across sign-outs');
+    toggleUserMute('peer');
+    check(toggleUserMute('peer') === 1, 'A new session cannot restore the previous volume');
+  }
+  run.onclick = async () => {
+    try {
+      await test();
+      log.textContent += 'RESULT: ' + checks + ' passed, 0 failed';
+      document.body.dataset.result = 'pass';
+    } catch (e) {
+      log.textContent += e.stack;
+      document.body.dataset.result = 'fail';
+    }
+  };
+  run.disabled = false;
+</script>

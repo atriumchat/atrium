@@ -87,17 +87,23 @@ node -e '
 ' "$SIGNING_KEY" "$PUBLIC_KEY"
 
 # == The release is built from a commit that's on GitHub: its tags point there.
-dirty=$(git -C "$ROOT" status --porcelain -- desktop deploy/release-desktop.sh)
+dirty=$(git -C "$ROOT" status --porcelain -- desktop deploy/release-desktop.sh packages package.json package-lock.json)
 [[ -z $dirty ]] || die "Commit and push these first, the release is built from a commit:"$'\n'"$dirty"
 commit=$(git -C "$ROOT" rev-parse HEAD)
 gh api "repos/$repo/commits/$commit" --silent 2>/dev/null || die "$commit isn't on GitHub yet: git push origin HEAD"
 
 say "Building Atrium $version"
+# Direct electron-builder invocations skip the predist hooks. Always package this commit's UI.
+[[ -x node_modules/.bin/electron-builder ]] || die "Run npm ci in desktop first."
+npm run ui
+for page in splash start onboarding; do
+  [[ -s ui-dist/$page.html ]] || die "Missing desktop page: $page"
+done
 rm -rf "$dist"
 META=(-c.extraMetadata.atriumDefaultUrl="$DEFAULT_URL" -c.extraMetadata.atriumUpdateUrl="$manifest_url")
-npx electron-builder --mac dmg --arm64 "${META[@]}"
-npx electron-builder --mac dmg --x64 "${META[@]}"
-npx electron-builder --win nsis --x64 "${META[@]}"
+node_modules/.bin/electron-builder --mac dmg --arm64 "${META[@]}"
+node_modules/.bin/electron-builder --mac dmg --x64 "${META[@]}"
+node_modules/.bin/electron-builder --win nsis --x64 "${META[@]}"
 
 # platform-arch key | built file | versioned name (desktop-vX.Y.Z) | fixed name (desktop).
 builds=(

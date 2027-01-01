@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { TrackReference } from '@livekit/components-react';
-import { ArrowTopRightOnSquareIcon } from '@heroicons/react/24/solid';
 import { Track } from 'livekit-client';
 import { useT } from '../i18n';
 import { showError } from '../store';
@@ -71,5 +70,12 @@ export function StreamWindow({ trackRef, stage }: { trackRef: TrackReference; st
   }
 
   if (!track || (!useDocument && !useVideo)) return null;
-  return <CallBarButton label={t('voice.stream.window')} onPress={() => void open()}><ArrowTopRightOnSquareIcon /></CallBarButton>;
+  return (
+    <CallBarButton label={t('voice.stream.window')} onPress={() => void open()}>
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+        <path d="M4.5 3h15A3.5 3.5 0 0 1 23 6.5V9H12a3 3 0 0 0-3 3v8H4.5A3.5 3.5 0 0 1 1 16.5v-10A3.5 3.5 0 0 1 4.5 3Z" />
+        <rect x="11" y="11" width="12" height="10" rx="1.8" />
+      </svg>
+    </CallBarButton>
+  );
 }

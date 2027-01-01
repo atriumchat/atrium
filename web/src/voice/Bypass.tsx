@@ -2,17 +2,26 @@ import { useState } from 'react';
 import { Button, Label, Popover, Switch } from '@heroui/react';
 import { useStore } from '../store';
 import { callDiagnosticId } from './report';
+import { resumeCallOutput, usePlaybackIssue } from './output';
 import { setBypass } from './voice';
 import { pathLabel, useBadConnection, type CallStats } from './stats';
-import { SignalIcon, XIcon } from '../ui/icons';
+import { RefreshIcon, SignalIcon, XIcon } from '../ui/icons';
 import { localeOf, useT } from '../i18n';
 
 const QUALITY = {
-  good: { color: 'text-success', label: 'voice.quality.good' },
-  fair: { color: 'text-warning', label: 'voice.quality.fair' },
-  bad: { color: 'text-danger', label: 'voice.quality.bad' },
-  unknown: { color: 'text-muted', label: 'voice.quality.unknown' },
+  good: { bars: 3, color: 'text-success', label: 'voice.quality.good' },
+  fair: { bars: 2, color: 'text-warning', label: 'voice.quality.fair' },
+  bad: { bars: 1, color: 'text-danger', label: 'voice.quality.bad' },
+  unknown: { bars: 0, color: 'text-muted', label: 'voice.quality.unknown' },
 } as const;
+
+/** Never show a full signal until the call has a fresh quality measurement. */
+export function ConnectionSignal({ stats, connected }: { stats: CallStats | null; connected: boolean }) {
+  const { t } = useT();
+  if (!connected) return <RefreshIcon size={18} className="shrink-0 text-warning" />;
+  const quality = QUALITY[stats?.quality ?? 'unknown'];
+  return <SignalIcon size={18} bars={quality.bars} role="img" aria-label={t(quality.label)} className={`shrink-0 ${quality.color}`} />;
+}
 
 /** The signal bars open the call's connection measurements and the Anti-lag switch. */
 export function CallQuality({ stats, connected }: { stats: CallStats | null; connected: boolean }) {
@@ -24,15 +33,19 @@ export function CallQuality({ stats, connected }: { stats: CallStats | null; con
     stats = null;
   }
   const quality = QUALITY[stats?.quality ?? 'unknown'];
+  const summary = recovery ? t(recovery === 'signal' ? 'voice.recovery.signal' : 'voice.recovery.media')
+    : connected ? t(quality.label) : t('voice.quality.connecting');
   const { lossIn, lossOut } = connected && stats ? stats : {};
   const percent = (value: number) => new Intl.NumberFormat(localeOf(lang), { style: 'percent', maximumFractionDigits: 1 }).format(value / 100);
   return (
     <Popover>
       <Popover.Trigger
         aria-label={t('voice.quality.label')}
-        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full outline-none hover:bg-white/10 ${connected ? quality.color : 'text-warning'}`}
+        aria-description={summary}
+        title={`${t('voice.quality.label')} · ${summary}`}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full outline-none hover:bg-white/10 data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-focus"
       >
-        <SignalIcon size={18} />
+        <ConnectionSignal stats={stats} connected={connected} />
       </Popover.Trigger>
       <Popover.Content placement="top start" className="w-72">
         <Popover.Dialog aria-label={t('voice.quality.label')} className="p-5">
@@ -40,7 +53,7 @@ export function CallQuality({ stats, connected }: { stats: CallStats | null; con
             <span className="text-[15px] font-medium">{t('voice.ping')}</span>
             <span className="text-[15px] font-medium tabular-nums">{stats?.rtt !== undefined ? t('voice.ms', { value: stats.rtt }) : '—'}</span>
           </div>
-          <p className={`text-[13px] ${connected ? quality.color : 'text-warning'}`}>{recovery ? t(recovery === 'signal' ? 'voice.recovery.signal' : 'voice.recovery.media') : connected ? t(quality.label) : t('voice.quality.connecting')}</p>
+          <p className={`text-[13px] ${connected ? quality.color : 'text-warning'}`}>{summary}</p>
           {connected && stats?.path && <p className="mt-1 text-[13px] text-muted">{pathLabel(stats.path)}</p>}
           {(lossIn !== undefined || lossOut !== undefined) && (
             <div className="mt-3 border-t-[0.5px] border-separator pt-3">
@@ -110,11 +123,23 @@ export function BypassSwitch() {
 export function BypassHint({ stats }: { stats: CallStats | null }) {
   const { t } = useT();
   const bad = useBadConnection(stats);
+  const room = useStore((s) => s.room);
+  const playback = usePlaybackIssue();
+  const deafened = useStore((s) => s.deafened);
+  const recovering = useStore((s) => !!s.voiceRecovery);
   const on = useStore((s) => s.serverRelayOnly || s.voicePrefs.relayOnly);
   const joinedAt = useStore((s) => s.joinedAt);
   const [dismissedFor, setDismissedFor] = useState<number | null>(null);
   const busy = useStore((s) => s.routePending);
   const blocked = useStore((s) => s.voiceStatus === 'connecting' || !!s.voiceRecovery || s.screenSharing);
+  if (playback && room && !deafened && !recovering) {
+    return (
+      <div role="status" className="mt-2 flex flex-wrap items-center gap-2 rounded-card bg-warning/10 p-2 text-[13px] text-warning">
+        <span className="min-w-0 flex-1">{t(playback === 'interrupted' ? 'voice.output.interrupted' : 'voice.output.underrun')}</span>
+        {playback === 'interrupted' && <button className="min-h-8 font-medium underline" onClick={() => resumeCallOutput(room)}>{t('voice.output.resume')}</button>}
+      </div>
+    );
+  }
   if (!bad || on || blocked || dismissedFor === joinedAt) return null;
   return (
     <div className="mt-2 flex items-center gap-2 rounded-card bg-danger/10 py-1.5 pl-3 pr-1.5">

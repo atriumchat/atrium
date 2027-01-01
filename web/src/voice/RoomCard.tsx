@@ -2,7 +2,7 @@ import { Button } from '@heroui/react';
 import { useStore, voiceMembers } from '../store';
 import { joinVoice } from './voice';
 import { Avatar } from '../ui/Avatar';
-import { SpeakerIcon } from '../ui/icons';
+import { SpeakerIcon, SpeakerLockIcon, TrashIcon } from '../ui/icons';
 import { useT } from '../i18n';
 
 /**
@@ -22,10 +22,10 @@ export function RoomCard({ channelId }: { channelId: string }) {
   return (
     <div className="mt-1 flex w-full max-w-[400px] items-center gap-3 rounded-popover bg-white/[0.06] p-3">
       <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${tone}`}>
-        <SpeakerIcon size={22} />
+        {!room ? <TrashIcon size={22} /> : room.private ? <SpeakerLockIcon size={22} /> : <SpeakerIcon size={22} />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[15px] font-medium leading-5">{room?.name ?? t('voice.room.deleted')}</span>
+        <span className="block truncate text-[15px] font-medium leading-5">{room?.private && <span className="sr-only">{t('shell.private')} </span>}{room?.name ?? t('voice.room.deleted')}</span>
         {room && (
           <span className="flex items-center gap-1.5 text-[13px] leading-5 text-muted">
             {people.length > 0 && (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Dropdown, Label, Popover, Spinner, Tooltip } from '@heroui/react';
-import { ArrowsPointingInIcon, ArrowsPointingOutIcon, ChatBubbleLeftIcon, Cog6ToothIcon, EllipsisHorizontalIcon, SpeakerWaveIcon, UserGroupIcon } from '@heroicons/react/24/solid';
+import { ArrowsPointingInIcon, ArrowsPointingOutIcon, ChatBubbleLeftIcon, Cog6ToothIcon, EllipsisHorizontalIcon, UserGroupIcon } from '@heroicons/react/24/solid';
 import { StartAudio, useIsSpeaking, useParticipants, useTracks, VideoTrack } from '@livekit/components-react';
 import type { TrackReference } from '@livekit/components-react';
 import { RemoteParticipant, Track, type Participant } from 'livekit-client';
@@ -8,7 +8,8 @@ import { setVoiceChat, showError, useStore, voiceMembers } from '../store';
 import { joinVoice, toggleDeafen, toggleMute } from './voice';
 import { SettingsDialog } from '../shell/SettingsDialog';
 import { useIsMobile } from '../hooks';
-import type { Channel } from '../types';
+import type { Channel, VoiceEntry } from '../types';
+import { useParticipantAudio } from './devices';
 import { Avatar } from '../ui/Avatar';
 import { BubbleCloud } from './Bubbles';
 import { RecoveryStatus } from './Recovery';
@@ -20,6 +21,7 @@ import { FaceStack } from '../shell/CallPill';
 import { useTileGrid } from './tileGrid';
 import { useAvatarTone } from '../ui/avatarTone';
 import { useCallView } from './callView';
+import { useCallBackground } from './background';
 import { onCallIdle, setCallIdle, setWakeCall, wakeCall } from './callIdle';
 import { LineArt } from '../ui/Illustrations';
 import {
@@ -29,6 +31,9 @@ import {
   MicIcon,
   MicSlashIcon,
   ScreenIcon,
+  SpeakerIcon,
+  SpeakerLockIcon,
+  SpeakerSlashIcon,
   VideoIcon,
   XIcon,
 } from '../ui/icons';
@@ -66,7 +71,7 @@ export function VoiceView({ channel }: { channel: Channel }) {
         showOnline={false}
         leading={
           <HeaderIcon compact>
-            <SpeakerWaveIcon />
+            {channel.private ? <><SpeakerLockIcon /><span className="sr-only">{t('shell.private')}</span></> : <SpeakerIcon />}
           </HeaderIcon>
         }
         title={channel.name}
@@ -171,9 +176,7 @@ function JoinPrompt({ channel }: { channel: Channel }) {
                 <div className="flex min-h-14 items-center gap-3 px-3.5">
                   <Avatar user={users[m.userId]} size={36} ringBg="var(--default)" />
                   <span className="min-w-0 flex-1 truncate text-[16px] max-md:text-[17px]">{users[m.userId]?.name ?? '…'}</span>
-                  {m.screen && <ScreenIcon size={18} className="shrink-0 text-danger" />}
-                  {m.video && <VideoIcon size={18} className="shrink-0 text-muted" />}
-                  {m.deafened ? <HeadphonesSlashIcon size={18} className="shrink-0 text-muted" /> : m.muted ? <MicSlashIcon size={18} className="shrink-0 text-muted" /> : null}
+                  <ParticipantStatus entry={m} size={18} />
                 </div>
               </div>
             ))}
@@ -187,6 +190,7 @@ function JoinPrompt({ channel }: { channel: Channel }) {
             type="button"
             onClick={() => void toggleMute()}
             aria-label={micOff ? t('voice.mic.unmute') : t('voice.mic.mute')}
+            aria-pressed={micOff}
             className={`flex size-14 shrink-0 items-center justify-center rounded-full transition-[background-color,transform] duration-150 active:scale-95 ${micOff ? 'bg-white/10 text-danger' : 'bg-white text-black'}`}
           >
             {micOff ? <MicSlashIcon size={26} /> : <MicIcon size={26} />}
@@ -230,17 +234,18 @@ function ConnectedStage({ channel }: { channel: Channel }) {
   const isMobile = useIsMobile();
   const media = useLiveVideo([Track.Source.Camera, Track.Source.ScreenShare]);
   const cameraPending = useStore((s) => s.cameraPending);
-  const voiceState = useStore((s) => s.voiceState);
-  const speaking = useStore((s) => s.speaking);
-  const people = voiceMembers(voiceState, channel.id).map((m) => ({ id: m.userId, muted: m.muted, deafened: m.deafened }));
   const bubbles = isMobile && !(media.length > 0 || cameraPending);
+  const background = useCallBackground();
+  const voiceState = useStore((s) => bubbles ? s.voiceState : null);
+  const speaking = useStore((s) => bubbles && !background ? s.speaking : null);
+  const people = voiceState ? voiceMembers(voiceState, channel.id).map((m) => ({ id: m.userId, muted: m.muted, deafened: m.deafened })) : [];
   const controls = (viewActions?: ReactNode, fullscreen?: boolean) => (
     <CallControls channel={channel} viewActions={viewActions} fullscreen={fullscreen} className="max-md:pb-[max(20px,env(safe-area-inset-bottom))]" />
   );
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <MediaStage
-        fallback={bubbles ? <BubbleCloud people={people} speaking={speaking} live /> : undefined}
+        fallback={bubbles ? <BubbleCloud people={people} speaking={speaking ?? []} live /> : undefined}
         renderControls={controls}
       />
       <StartAudio
@@ -268,7 +273,6 @@ export function MediaStage({ fallback, renderControls }: {
   const participants = useParticipants();
   const screens = useLiveVideo([Track.Source.ScreenShare]);
   const cameras = useLiveVideo([Track.Source.Camera]);
-  const speaking = useStore((s) => s.speaking);
   const users = useStore((s) => s.users);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [side, setSide] = useState(false);
@@ -278,7 +282,10 @@ export function MediaStage({ fallback, renderControls }: {
   const [hoverPointer, setHoverPointer] = useState(() => window.matchMedia(HOVER_POINTER).matches);
   // Audio calls have no picture to cover. Keep names, mute and hang-up visible even after idle.
   const audioOnly = !screens.length && !cameras.length;
-  const autoHideControls = full || (hoverPointer && !fallback && !audioOnly);
+  const sharing = useStore((s) => s.screenSharing);
+  const background = useCallBackground();
+  // Never hide Stop while we are broadcasting, even if the viewer is fullscreen.
+  const autoHideControls = !sharing && !background && (full || (hoverPointer && !fallback && !audioOnly));
   const showControls = !autoHideControls || controlsVisible;
   const stage = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLDivElement>(null);
@@ -305,9 +312,11 @@ export function MediaStage({ fallback, renderControls }: {
   }, [focusKey, focusedTile]);
   const grid = useTileGrid(area, focusedTile ? 0 : tiles.length);
   const fit = audioOnly ? { ...grid, tileW: Math.min(grid.tileW, 320), tileH: Math.min(grid.tileH, 222) } : grid;
-  const rank = ({ participant, video }: (typeof tiles)[number]) =>
-    (video?.source === Track.Source.ScreenShare ? 4 : video ? 2 : 0) + Number(speaking.includes(participant.identity));
   const overflow = fit.fits < tiles.length;
+  // A speaker change only affects ordering when somebody is outside the visible grid.
+  const speaking = useStore((s) => overflow && !focusedTile && !background ? s.speaking : null);
+  const rank = ({ participant, video }: (typeof tiles)[number]) =>
+    (video?.source === Track.Source.ScreenShare ? 4 : video ? 2 : 0) + Number(speaking?.includes(participant.identity) ?? false);
   const ordered = overflow ? [...tiles].sort((a, b) => rank(b) - rank(a)) : tiles;
   const shown = overflow ? ordered.slice(0, Math.max(1, fit.fits - 1)) : ordered;
   const hidden = ordered.slice(shown.length);
@@ -392,7 +401,7 @@ export function MediaStage({ fallback, renderControls }: {
       if (event.key === 'Escape' && !overlayOpen() && document.fullscreenElement) {
         void document.exitFullscreen().catch(() => undefined);
       } else {
-        wake();
+        wakeCall?.();
       }
     };
     document.addEventListener('fullscreenchange', onChange);
@@ -402,7 +411,7 @@ export function MediaStage({ fallback, renderControls }: {
       document.removeEventListener('keydown', onKey);
       if (ownsFullscreen.current && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
-  }, [overlayOpen, wake]);
+  }, [overlayOpen]);
 
   useEffect(() => {
     if (full && !viewTrack && document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -511,11 +520,32 @@ export function MediaStage({ fallback, renderControls }: {
   );
 }
 
+/** No entry means we do not yet know the person's mic state. */
+function ParticipantStatus({ entry, size, live = false }: { entry: VoiceEntry; size: number; live?: boolean }) {
+  const { t } = useT();
+  const { muted, deafened, mutedHere } = useParticipantAudio(entry.userId, entry, live);
+  return (
+    <>
+      {entry.screen && <ScreenIcon size={size} className="shrink-0 text-danger" role="img" aria-label={t('voice.status.sharing')} />}
+      {entry.video && <VideoIcon size={size} className="shrink-0 text-muted" role="img" aria-label={t('voice.status.video')} />}
+      {deafened ? (
+        <HeadphonesSlashIcon size={size} className="shrink-0 text-danger" role="img" aria-label={t('voice.micTest.deafened')} />
+      ) : muted ? (
+        <MicSlashIcon size={size} className="shrink-0 text-danger" role="img" aria-label={t('shell.audio.muted')} />
+      ) : live && (
+        <MicIcon size={size} className="shrink-0 text-muted" role="img" aria-label={t('voice.status.mic')} />
+      )}
+      {mutedHere && <SpeakerSlashIcon size={size} className="shrink-0 text-danger" role="img" aria-label={t('voice.status.mutedHere')} />}
+    </>
+  );
+}
+
 /** Everyone in the call at the side of the tiles: the "+N" tile opens it. */
 function CallPeople({ participants, onClose }: { participants: Participant[]; onClose: () => void }) {
   const { t } = useT();
   const users = useStore((s) => s.users);
   const speaking = useStore((s) => s.speaking);
+  const channelId = useStore((s) => s.voiceChannelId);
   const entries = useStore((s) => s.calls[s.voiceChannelId ?? '']?.participants ?? s.voiceState);
   return (
     <aside className="flex w-[280px] shrink-0 flex-col border-l border-white/[0.06] bg-window max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-20 max-md:max-w-full">
@@ -528,7 +558,7 @@ function CallPeople({ participants, onClose }: { participants: Participant[]; on
       <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {participants.map((p) => {
           const user = users[p.identity];
-          const entry = entries.find((e) => e.userId === p.identity);
+          const entry = entries.find((e) => e.userId === p.identity && e.channelId === channelId);
           const name = `${user?.name ?? p.name ?? ''}${p.isLocal ? ` ${t('voice.you')}` : ''}`;
           return (
             <li key={p.identity} className="flex h-11 items-center gap-2.5 rounded-full px-2.5 hover:bg-white/[0.04]">
@@ -536,14 +566,7 @@ function CallPeople({ participants, onClose }: { participants: Participant[]; on
               <span className={`min-w-0 flex-1 truncate text-[15px] ${speaking.includes(p.identity) ? 'font-medium text-foreground' : 'text-foreground/85'}`}>
                 {name}
               </span>
-              {entry?.video && <VideoIcon size={15} className="shrink-0 text-muted" />}
-              {entry?.deafened ? (
-                <HeadphonesSlashIcon size={15} className="shrink-0 text-danger" />
-              ) : entry?.muted ? (
-                <MicSlashIcon size={15} className="shrink-0 text-danger" />
-              ) : (
-                <MicIcon size={15} className="shrink-0 text-muted" />
-              )}
+              {entry && <ParticipantStatus entry={entry} size={15} live />}
             </li>
           );
         })}
@@ -634,11 +657,11 @@ function SelfOptions({ small }: { small: boolean }) {
           >
             <Dropdown.Item id="mute" textValue={t(muted ? 'voice.mic.unmute' : 'voice.mic.mute')}>
               <Label>{t(muted ? 'voice.mic.unmute' : 'voice.mic.mute')}</Label>
-              {muted ? <MicSlashIcon size={18} className="ml-auto text-danger" /> : <MicIcon size={18} className="ml-auto text-muted" />}
+              {muted ? <MicIcon size={18} className="ml-auto text-muted" /> : <MicSlashIcon size={18} className="ml-auto text-muted" />}
             </Dropdown.Item>
             <Dropdown.Item id="deafen" textValue={t(deafened ? 'voice.deafen.off' : 'voice.deafen.on')}>
               <Label>{t(deafened ? 'voice.deafen.off' : 'voice.deafen.on')}</Label>
-              {deafened ? <HeadphonesSlashIcon size={18} className="ml-auto text-danger" /> : <HeadphonesIcon size={18} className="ml-auto text-muted" />}
+              {deafened ? <HeadphonesIcon size={18} className="ml-auto text-muted" /> : <HeadphonesSlashIcon size={18} className="ml-auto text-muted" />}
             </Dropdown.Item>
             <Dropdown.Item id="settings" textValue={t('voice.controls.settings')}>
               <Label>{t('voice.controls.settings')}</Label>
@@ -680,9 +703,10 @@ function Tile({ participant, video, height, onSelect, selected = false, ring = t
   const speaking = useIsSpeaking(participant);
   const user = useStore((s) => s.users[participant.identity]);
   const entry = useStore((s) =>
-    (s.calls[s.voiceChannelId ?? '']?.participants ?? s.voiceState).find((e) => e.userId === participant.identity),
+    (s.calls[s.voiceChannelId ?? '']?.participants ?? s.voiceState).find((e) => e.userId === participant.identity && e.channelId === s.voiceChannelId),
   );
   const [volumeOpen, setVolumeOpen] = useState(false);
+  const { muted, deafened, mutedHere: locallyMuted } = useParticipantAudio(participant.identity, entry, true);
   const tone = useAvatarTone(user);
   const name = user?.name ?? participant.name ?? '';
   const label = `${name}${participant.isLocal ? ` ${t('voice.you')}` : ''}`;
@@ -713,7 +737,9 @@ function Tile({ participant, video, height, onSelect, selected = false, ring = t
         <button
           type="button"
           aria-pressed={onSelect ? selected : undefined}
-          aria-label={onSelect ? `${screen ? t('voice.stream.show') : t('voice.stream.focus')}: ${name}` : t('voice.volume', { name })}
+          aria-label={onSelect
+            ? `${t(selected ? 'voice.stream.grid' : screen ? 'voice.stream.show' : video ? 'voice.stream.focus' : 'voice.stream.focusPerson')}: ${name}`
+            : t('voice.volume', { name })}
           onClick={handleClick}
           className="absolute inset-0 cursor-pointer rounded-surface outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
         />
@@ -728,26 +754,30 @@ function Tile({ participant, video, height, onSelect, selected = false, ring = t
         className={`pointer-events-none absolute flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-full bg-black/55 font-medium text-white transition-opacity duration-200 ${video ? 'group-data-[idle]/stage:opacity-0' : ''} ${small ? 'bottom-1.5 left-1.5 px-2 py-0.5 text-[12px]' : 'bottom-2.5 left-2.5 px-2.5 py-1 text-[13px]'}`}
       >
         {screen ? (
-          <ScreenIcon size={12} className="shrink-0" />
-        ) : entry?.deafened ? (
+          <ScreenIcon size={12} className="shrink-0" role="img" aria-label={t('voice.status.sharing')} />
+        ) : deafened ? (
           <HeadphonesSlashIcon size={12} className="shrink-0 text-danger" />
-        ) : entry?.muted ? (
+        ) : muted ? (
           <MicSlashIcon size={12} className="shrink-0 text-danger" />
         ) : null}
         <span className="min-w-0 truncate">{label}</span>
         {!screen && <span className="sr-only">
-          {entry?.deafened ? t('shell.audio.deafened') : entry?.muted ? t('shell.audio.muted') : speaking ? t('shell.audio.speaking') : ''}
+          {deafened ? t('voice.micTest.deafened') : muted ? t('shell.audio.muted') : speaking ? t('shell.audio.speaking') : ''}
         </span>}
       </div>
       {!remote && <SelfOptions small={small} />}
       {remote && (
         <Popover isOpen={volumeOpen} onOpenChange={setVolumeOpen}>
-          <Button isIconOnly size="sm" variant="tertiary"
-            aria-label={t('voice.volume', { name })}
-            className={`absolute z-10 shrink-0 rounded-full p-0 [--button-bg:rgb(0_0_0/0.72)] [--button-bg-hover:var(--default)] [--button-fg:white] ${volumeOpen ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'} ${small ? 'bottom-1.5 right-1.5 size-6 [&_svg]:size-3' : 'bottom-2.5 right-2.5 size-8 [&_svg]:size-4'} group-data-[idle]/stage:opacity-0`}
-          >
-            <EllipsisHorizontalIcon aria-hidden="true" />
-          </Button>
+          <Tooltip delay={300} closeDelay={0} isDisabled={volumeOpen}>
+            <Button isIconOnly size="sm" variant="tertiary"
+              aria-label={t('voice.volume', { name })}
+              aria-description={locallyMuted ? t('voice.status.mutedHere') : undefined}
+              className={`absolute z-10 shrink-0 rounded-full p-0 [--button-bg:rgb(0_0_0/0.72)] [--button-bg-hover:var(--default)] [--button-fg:white] ${volumeOpen || locallyMuted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'} ${small ? 'bottom-1.5 right-1.5 size-6 [&_svg]:size-3' : 'bottom-2.5 right-2.5 size-8 [&_svg]:size-4'} group-data-[idle]/stage:opacity-0`}
+            >
+              {locallyMuted ? <SpeakerSlashIcon /> : <SpeakerIcon />}
+            </Button>
+            <Tooltip.Content>{locallyMuted ? t('voice.status.mutedHere') : t('voice.volume', { name })}</Tooltip.Content>
+          </Tooltip>
           <Popover.Content isNonModal placement="top end" className="w-64">
             <Popover.Dialog aria-label={t('voice.volume', { name })} className="p-4">
               <VolumeSlider userId={participant.identity} name={name} showMute />

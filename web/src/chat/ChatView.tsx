@@ -1,7 +1,7 @@
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { Button, Input, ScrollShadow, TextField } from '@heroui/react';
-import { ArrowUpIcon, PlusIcon } from '@heroicons/react/24/solid';
+import { ArrowDownIcon, ClockIcon, ExclamationCircleIcon, PaperAirplaneIcon, QuestionMarkCircleIcon } from '@heroicons/react/24/solid';
 import { MessageTools, PinsButton, QUICK_REACTIONS, useMessageMenu } from './MessageTools';
 import { openMessage } from './messageNavigation';
 import { forgetUnreadMarker, readMessagePage } from '../store/chat';
@@ -34,7 +34,7 @@ import { invitedRoom, Markdown, mentionsToNames, namesToMentions, plainText } fr
 import { RoomCard } from '../voice/RoomCard';
 import { RoundButton } from '../ui/ui';
 import { EmptyState } from '../ui/Illustrations';
-import { AtIcon, DotsIcon, HashIcon, LogoutIcon, PaperclipIcon, PencilIcon, ReplyIcon, SmileIcon, TrashIcon, UserPlusIcon, XIcon } from '../ui/icons';
+import { AtIcon, DotsIcon, HashIcon, HashLockIcon, LogoutIcon, PaperclipIcon, PencilIcon, PinIcon, ReactionIcon, ReplyIcon, TrashIcon, UserPlusIcon, XIcon } from '../ui/icons';
 
 const GROUP_GAP = 7 * 60_000;
 const TYPING_TTL = 4500;
@@ -52,6 +52,9 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
   const { t } = useT();
   const channel = conversation;
   const isDm = conversation.kind === 'dm';
+  const channels = useStore((s) => s.channels);
+  const isPrivate = !isDm && !room && channels.some((c) => c.id === channel.id && c.private);
+  const ChannelIcon = isPrivate ? HashLockIcon : HashIcon;
   const context = useStore((s) => s.searchContext?.conversation === channel.id ? s.searchContext.messages : null);
   const messages = useStore((s) => context ?? s.messages[channel.id]);
   const loaded = useStore((s) => s.hasMore[channel.id] !== undefined);
@@ -64,6 +67,8 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
   // virtualizer after the scroll element exists, including when switching desktop/phone layouts.
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
+  const [awayFromEnd, setAwayFromEnd] = useState(false);
+  const [latestRequest, setLatestRequest] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadingOlderRef = useRef(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -185,7 +190,8 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
           <ChannelHeader
             leading={
               <HeaderIcon>
-                <HashIcon />
+                <ChannelIcon />
+                {isPrivate && <span className="sr-only">{t('shell.private')}</span>}
               </HeaderIcon>
             }
             title={channel.title}
@@ -196,17 +202,15 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
         </>
       )}
 
-      {context && <button className="mx-auto my-1 rounded-full bg-default px-4 py-2 text-sm hover:bg-white/10" onClick={() => {
-        stickToBottom.current = true;
-        useStore.setState({ searchContext: null });
-      }}>{t('chat.search.latest')}</button>}
       {/* Messages fade out under the header and over the composer instead of being cut off; only on a side that has more. */}
       <ScrollShadow
         ref={setScroller}
         size={32}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const away = el.scrollHeight - el.scrollTop - el.clientHeight >= 80;
+          stickToBottom.current = !away;
+          if (away !== awayFromEnd) setAwayFromEnd(away);
           if (el.scrollTop < 120 && hasMore) loadOlder();
         }}
         className="flex min-h-0 flex-1 flex-col overflow-y-auto px-[calc(var(--app-pane-inset)-8px)] pb-2 [overflow-anchor:none]"
@@ -231,7 +235,7 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
           </div>
         )}
         {scroller && !!list.length && (
-          <MessageTimeline list={list} fresh={fresh} divider={divider} scroller={scroller} pinned={stickToBottom}>
+          <MessageTimeline list={list} fresh={fresh} divider={divider} scroller={scroller} pinned={stickToBottom} latestRequest={latestRequest}>
             {!context && loaded && !hasMore && (
               <div className="px-2 pb-2 pt-6">
                 {isGroup && dm ? (
@@ -254,7 +258,7 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
                 ) : (
                   <>
                     <span className="flex h-16 w-16 items-center justify-center rounded-full bg-default text-foreground">
-                      <HashIcon size={32} />
+                      <ChannelIcon size={32} />
                     </span>
                     <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{t('chat.intro.welcome', { title: channel.title })}</h2>
                     <p className="text-[15px] text-muted">{t('chat.intro.channel')}</p>
@@ -267,6 +271,20 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
         )}
       </ScrollShadow>
 
+      {(context || awayFromEnd) && (
+        <div className="relative z-10 flex shrink-0 justify-center">
+          <button type="button" className="absolute bottom-2 flex min-h-10 max-w-[95%] items-center gap-2 rounded-full border border-edge bg-default px-4 py-2 text-sm shadow-lg hover:bg-overlay focus-visible:ring-2 focus-visible:ring-focus"
+            onClick={() => {
+              stickToBottom.current = true;
+              setAwayFromEnd(false);
+              useStore.setState({ searchContext: null, jumpTo: null });
+              setLatestRequest((n) => n + 1);
+            }}>
+            <ArrowDownIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('chat.search.latest')}</span>
+          </button>
+        </div>
+      )}
       <TypingLine channelId={channel.id} onVisibilityChange={keepPinned} />
       <Composer
         ref={composer}
@@ -286,12 +304,13 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
 /** Stable message ids anchor the viewport during prepends. The first row owns the variable-height intro.
  * Keep the editor and keyboard focus mounted even if a wheel scroll takes them out of the visible window.
  * The virtualizer only re-renders this subtree on scroll, never the composer or its file previews. */
-function MessageTimeline({ list, fresh, divider, scroller, pinned, children }: {
+function MessageTimeline({ list, fresh, divider, scroller, pinned, latestRequest, children }: {
   list: Message[];
   fresh: ReadonlySet<string>;
   divider?: string | null;
   scroller: HTMLDivElement;
   pinned: RefObject<boolean>;
+  latestRequest: number;
   children: ReactNode;
 }) {
   const { t } = useT();
@@ -331,6 +350,12 @@ function MessageTimeline({ list, fresh, divider, scroller, pinned, children }: {
       return item.end <= top || (item.start <= top && (delta < 0 || !view.itemSizeCache.has(item.key)));
     };
   }, [rows]);
+
+  // Wait for the current conversation to replace a detached search context before jumping.
+  // scrollToEnd follows the last row as virtual estimates are replaced with actual heights.
+  useLayoutEffect(() => {
+    if (latestRequest) rows.scrollToEnd();
+  }, [latestRequest, rows]);
 
   // Jump by index first. A search result hundreds of rows away has no DOM element yet.
   const target = jumpTo ? list.findIndex((m) => m.id === jumpTo) : -1;
@@ -626,6 +651,11 @@ function MessageBody({ message, startsGroup, fresh }: { message: Message; starts
   });
   // A reply always shows who wrote it, like Discord, even in the middle of someone's run of messages.
   const showHeader = startsGroup || !!message.replyTo;
+  const pinned = message.pinned && (
+    <span role="img" aria-label={t('chat.tools.pinned')} title={t('chat.tools.pinned')} className="inline-flex shrink-0 self-center text-muted">
+      <PinIcon size={14} />
+    </span>
+  );
   const catalog = useStore((s) => s.customEmoji);
   const big = !message.replyTo && isEmojiOnly(message.content, catalog);
 
@@ -657,11 +687,13 @@ function MessageBody({ message, startsGroup, fresh }: { message: Message; starts
             <span className="text-[12px] text-faint tabular-nums max-md:text-[13px]" title={fullStamp(message.createdAt)}>
               {timeOf(message.createdAt)}
             </span>
+            {pinned}
           </div>
         </>
       ) : (
-        <span className="absolute left-0 w-[52px] select-none text-right text-[11px] leading-[22px] text-faint opacity-0 group-hover:opacity-100">
-          {timeOf(message.createdAt)}
+        <span className="absolute left-0 grid w-[52px] select-none justify-items-end text-[11px] leading-[22px] text-faint">
+          {pinned && <span className="col-start-1 row-start-1 flex items-center group-hover:opacity-0">{pinned}</span>}
+          <span className="col-start-1 row-start-1 whitespace-nowrap opacity-0 group-hover:opacity-100">{timeOf(message.createdAt)}</span>
         </span>
       )}
       {editing ? (
@@ -755,7 +787,7 @@ function Reactions({ message, meId }: { message: Message; meId: string | undefin
         onPick={(emoji) => toggleReaction(message.id, emoji)}
         className="flex h-7 w-7 items-center justify-center rounded-full bg-default text-muted opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 data-[focus-visible=true]:opacity-100"
       >
-        <SmileIcon size={15} />
+        <ReactionIcon size={15} />
       </EmojiPicker>
     </div>
   );
@@ -802,7 +834,7 @@ function MessageActions(props: { menu: ReturnType<typeof useMessageMenu>; onReac
         </button>
       ))}
       <EmojiPicker label={t('chat.moreReactions')} onPick={props.onReact} className={btn}>
-        <SmileIcon size={18} />
+        <ReactionIcon size={18} />
       </EmojiPicker>
       <span className={`mx-0.5 h-4 w-px bg-white/10 ${narrow}`} />
       <button onClick={props.onReply} aria-label={t('chat.reply')} title={t('chat.reply')} className={btn}>
@@ -1193,7 +1225,19 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
       <div data-chat-composer className="flex min-w-0 flex-col rounded-control bg-default">
         {failed.map((m) => (
           <div key={m.key} role="alert" className="mx-3 mt-3 flex animate-gx-rise-fast items-center gap-2 rounded-row bg-white/[0.06] py-1 pl-2 pr-1 text-[13px]">
-            <span className="max-w-[45%] text-danger">{t(m.delivery === 'checking' ? 'chat.deliveryChecking' : m.delivery === 'unknown' ? 'chat.deliveryUnknown' : 'chat.unsent')}</span>
+            {m.delivery === 'checking' ? (
+              <span className="flex max-w-[45%] items-center gap-1 text-muted">
+                <ClockIcon aria-hidden="true" className="size-4 shrink-0" />{t('chat.deliveryChecking')}
+              </span>
+            ) : m.delivery === 'unknown' ? (
+              <span className="flex max-w-[45%] items-center gap-1 text-warning">
+                <QuestionMarkCircleIcon aria-hidden="true" className="size-4 shrink-0" />{t('chat.deliveryUnknown')}
+              </span>
+            ) : (
+              <span className="flex max-w-[45%] items-center gap-1 text-danger">
+                <ExclamationCircleIcon aria-hidden="true" className="size-4 shrink-0" />{t('chat.unsent')}
+              </span>
+            )}
             <span className="min-w-0 flex-1 truncate text-muted">{m.text.trim() || m.gif?.title || m.files[0]?.name || t('chat.attachmentLower')}</span>
             {m.delivery !== 'checking' && <button type="button" onClick={() => { void deliver(m); onSend(); }} className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-foreground hover:bg-white/10">
               {t('chat.unsentRetry')}
@@ -1245,7 +1289,7 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
                   ) : null}
                   {!p.upload && (
                     <span className="absolute inset-0 flex items-center justify-center bg-black/30">
-                      <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                      <span role="progressbar" aria-label={p.name} className="h-6 w-6 rounded-full border-2 border-white/40 border-t-white motion-safe:animate-spin" />
                     </span>
                   )}
                   <button
@@ -1262,8 +1306,8 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
           </div>
         )}
         <div className="flex min-h-12 min-w-0 items-end gap-2 p-1.5">
-          <RoundButton size="sm" tone="ghost" label={t('chat.attachFile')} onPress={() => fileInput.current?.click()} className="rounded-full!">
-            <PlusIcon aria-hidden="true" />
+          <RoundButton size="sm" tone="ghost" label={t('chat.attachFile')} onPress={() => fileInput.current?.click()} className="rounded-full! [&_svg]:size-5!">
+            <PaperclipIcon />
           </RoundButton>
           <textarea
             ref={ref}
@@ -1318,12 +1362,17 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
             aria-label={placeholder}
             className="max-h-[220px] min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[16px] leading-6 text-foreground outline-none placeholder:text-faint placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis placeholder-shown:whitespace-nowrap"
           />
-          <ExpressionPicker apiKey={klipyKey} busy={sendingExpression} gifDisabled={pending.length >= MAX_ATTACHMENTS}
-            onGif={(value, draft) => { if (draft) attachGif(value); else void sendExpression(value.id); }}
-            onSticker={(stickerId) => void sendExpression(undefined, stickerId)} onEmoji={insertEmoji} />
-          <RoundButton size="sm" tone={canSend ? 'accent' : 'ghost'} label={t('chat.send')} isDisabled={!canSend} onPress={send} className="rounded-full!">
-            <ArrowUpIcon aria-hidden="true" />
-          </RoundButton>
+          <div className="flex shrink-0 items-center gap-1">
+            <ExpressionPicker apiKey={klipyKey} busy={sendingExpression} gifDisabled={pending.length >= MAX_ATTACHMENTS}
+              onGif={(value, draft) => { if (draft) attachGif(value); else void sendExpression(value.id); }}
+              onSticker={(stickerId) => void sendExpression(undefined, stickerId)} onEmoji={insertEmoji} />
+            <RoundButton
+              size="sm" tone="accent" label={t('chat.send')} isDisabled={!canSend} onPress={send}
+              className="rounded-full! disabled:opacity-100 disabled:[--button-fg:var(--muted)] [&_svg]:size-5!"
+            >
+              <PaperAirplaneIcon aria-hidden="true" />
+            </RoundButton>
+          </div>
         </div>
       </div>
     </div>

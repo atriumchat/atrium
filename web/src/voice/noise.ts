@@ -113,11 +113,12 @@ export function effectiveMode(): NoiseMode {
 
 /** Capture settings for a mode. The only place that decides on the browser's own suppression: never under "Strong". */
 export function captureOptions(mode: NoiseMode = effectiveMode()): AudioCaptureOptions {
+  const microphone = getPreferredDevice('audioinput');
   return {
     echoCancellation: true,
     autoGainControl: true,
     noiseSuppression: mode === 'browser',
-    deviceId: getPreferredDevice('audioinput'),
+    deviceId: microphone ? { exact: microphone } : undefined,
   };
 }
 

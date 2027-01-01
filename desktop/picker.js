@@ -13,7 +13,7 @@ const views = {
 };
 let kind = 'window';
 let selected = null; // the id of the chosen card, in the tab on view
-let sound = true;
+let sound = new URLSearchParams(location.search).get('sound') === '1';
 
 function paint() {
   const view = views[kind];
@@ -150,7 +150,7 @@ function switchTo(which) {
 async function refresh() {
   for (;;) {
     await new Promise((done) => setTimeout(done, REFRESH));
-    await load(kind);
+    if (!document.hidden) await load(kind);
   }
 }
 
@@ -198,7 +198,8 @@ $('sound').addEventListener('click', () => {
   sound = !sound;
   $('sound').setAttribute('aria-checked', String(sound));
 });
-$('sound').hidden = !new URLSearchParams(location.search).get('sound');
+$('sound').hidden = !sound;
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void load(kind); });
 
 paint();
 // Both lists at once, so the other tab is there when it is opened; after that only the one on view is kept fresh.

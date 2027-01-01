@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Button, Label, Slider, Tooltip } from '@heroui/react';
 import { useT } from '../i18n';
+import { SpeakerIcon, SpeakerSlashIcon } from './icons';
 import { getUserVolume, setUserVolume, toggleUserMute } from '../voice/devices';
 
 type Placement = 'top' | 'bottom' | 'left' | 'right';
@@ -86,6 +87,7 @@ export function VolumeSlider({ userId, name, showMute = false }: { userId: strin
       {showMute && (
         <Button variant="ghost" size="sm" className="w-full justify-start rounded-full px-3"
           onPress={() => setValue(toggleUserMute(userId))}>
+          {value === 0 ? <SpeakerIcon size={16} /> : <SpeakerSlashIcon size={16} />}
           {t(value === 0 ? 'voice.userUnmute' : 'voice.userMute')}
         </Button>
       )}

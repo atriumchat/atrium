@@ -1,9 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Button, Popover } from '@heroui/react';
-import { NoSymbolIcon, UserMinusIcon } from '@heroicons/react/24/solid';
+import { ClockIcon, LockOpenIcon, NoSymbolIcon, UserMinusIcon } from '@heroicons/react/24/solid';
 import { api } from '../api';
 import { addUser, messageUser, showError, useNameColor, useStore } from '../store';
-import { getUserVolume, toggleUserMute } from '../voice/devices';
+import { toggleUserMute, useUserMuted } from '../voice/devices';
 import { VolumeSlider } from '../ui/ui';
 import { ContextMenu, Menu, MenuItem, MenuSeparator, useContextMenu, type MenuSpec } from '../ui/Menu';
 import { RoleChips, topOf, useMyTop, UserRolesEditor } from './Roles';
@@ -13,7 +13,7 @@ import { ConfirmDialog, Window } from '../ui/Dialog';
 import { ResetLinkButton } from './ResetLink';
 import { useT, type Key } from '../i18n';
 import { dateOnly } from '../chat/format';
-import { AtIcon, BubbleIcon, CameraIcon, CheckIcon, PencilIcon, PhoneIcon, SpeakerSlashIcon, TrashIcon, UserIcon, UserPlusIcon } from '../ui/icons';
+import { AtIcon, BubbleIcon, CameraIcon, CheckIcon, PencilIcon, PhoneIcon, SpeakerIcon, SpeakerSlashIcon, TrashIcon, UserIcon, UserPlusIcon, FriendIcon, XIcon } from '../ui/icons';
 import { joinVoice } from '../voice/voice';
 
 type Placement = 'top' | 'bottom' | 'left' | 'right' | 'right top' | 'left top' | 'top start' | 'bottom start';
@@ -125,6 +125,7 @@ export function usePersonMenu(userId: string, options: { voice?: boolean; onProf
   }
 
   const showVolume = !!options.voice && inMyCall && !isMe;
+  const mutedForMe = useUserMuted(userId);
   const mentionable = !!document.querySelector('textarea[data-composer]');
   const spec: MenuSpec = {
     label: t('people.menu.actions', { name }),
@@ -141,19 +142,19 @@ export function usePersonMenu(userId: string, options: { voice?: boolean; onProf
           mentionable && <MenuItem key="mention" id="mention" label={t('chat.mention')} icon={<AtIcon />} />,
           <MenuItem key="message" id="message" label={t('people.friends.message')} icon={<BubbleIcon />} disabled={blocked} />,
           <MenuItem key="call" id="call" label={t('voice.call.start')} icon={<PhoneIcon />} disabled={blocked} />,
-          showVolume && <MenuItem key="mute" id="mute" label={t(getUserVolume(userId) === 0 ? 'voice.userUnmute' : 'voice.userMute')} icon={<SpeakerSlashIcon />} />,
+          showVolume && <MenuItem key="mute" id="mute" label={t(mutedForMe ? 'voice.userUnmute' : 'voice.userMute')} icon={mutedForMe ? <SpeakerIcon /> : <SpeakerSlashIcon />} />,
           <MenuSeparator key="friends" />,
           status === 'incoming' ? (
             <MenuItem key="friend" id="accept" label={t('people.profile.acceptRequest')} icon={<CheckIcon />} disabled={blocked} />
           ) : status === 'friend' ? (
-            <MenuItem key="friend" id="unfriend" label={t('people.profile.removeFriend')} icon={<UserPlusIcon />} />
+            <MenuItem key="friend" id="unfriend" label={t('people.profile.removeFriend')} icon={<UserMinusIcon />} />
           ) : status === 'outgoing' ? (
-            <MenuItem key="friend" id="unfriend" label={t('people.friends.cancelRequest')} icon={<UserPlusIcon />} />
+            <MenuItem key="friend" id="unfriend" label={t('people.friends.cancelRequest')} icon={<XIcon />} />
           ) : (
             <MenuItem key="friend" id="add" label={t('people.menu.addFriend')} icon={<UserPlusIcon />} disabled={blocked} />
           ),
           <MenuSeparator key="danger" />,
-          <MenuItem key="block" id={blocked ? 'unblock' : 'block'} label={blocked ? t('people.profile.unblock') : t('people.profile.block')} icon={<NoSymbolIcon />} danger={!blocked} />,
+          <MenuItem key="block" id={blocked ? 'unblock' : 'block'} label={blocked ? t('people.profile.unblock') : t('people.profile.block')} icon={blocked ? <LockOpenIcon /> : <NoSymbolIcon />} danger={!blocked} />,
           canRemove && (user?.removed
             ? <MenuItem key="server" id="letBack" label={t('people.admin.letBack')} icon={<UserPlusIcon />} />
             : <MenuItem key="server" id="remove" label={t('people.admin.remove')} icon={<UserMinusIcon />} danger />),
@@ -357,12 +358,14 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** One of the three actions under the name: an icon over its word, all three the same size. */
-function Tile({ label, onPress, children, disabled, accent, busy }: { label: string; onPress: () => void; children: ReactNode; disabled?: boolean; accent?: boolean; busy?: boolean }) {
+function Tile({ label, action, onPress, children, disabled, accent, busy }: { label: string; action?: string; onPress: () => void; children: ReactNode; disabled?: boolean; accent?: boolean; busy?: boolean }) {
   return (
     <button
       type="button"
       onClick={onPress}
       disabled={disabled || busy}
+      aria-description={action}
+      title={action}
       className={`flex h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-full transition-[background-color,transform,opacity] active:scale-[0.97] disabled:opacity-40 ${accent ? 'bg-white text-black hover:bg-[#e7e7ea]' : 'bg-default hover:bg-[#28282d]'}`}
     >
       {children}
@@ -398,12 +401,12 @@ function FriendTile({ userId, name, disabled }: { userId: string; name: string; 
           <CheckIcon size={21} />
         </Tile>
       ) : status === 'friend' ? (
-        <Tile label={t('people.profile.isFriend')} busy={busy} disabled={disabled} onPress={() => setAsking(true)}>
-          <CheckIcon size={21} />
+        <Tile label={t('people.profile.isFriend')} action={t('people.profile.removeFriend')} busy={busy} disabled={disabled} onPress={() => setAsking(true)}>
+          <FriendIcon size={21} />
         </Tile>
       ) : status === 'outgoing' ? (
-        <Tile label={t('people.profile.requested')} busy={busy} disabled={disabled} onPress={() => setAsking(true)}>
-          <UserPlusIcon size={21} />
+        <Tile label={t('people.profile.requested')} action={t('people.friends.cancelRequest')} busy={busy} disabled={disabled} onPress={() => setAsking(true)}>
+          <ClockIcon className="size-[21px]" aria-hidden="true" />
         </Tile>
       ) : (
         <Tile label={t('people.profile.add')} busy={busy} disabled={disabled} onPress={() => void run(() => api.addFriend(name))}>

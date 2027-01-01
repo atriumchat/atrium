@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import Svg, { Defs, LinearGradient as SvgGradient, Rect, Stop } from 'react-native-svg';
 import { router, useLocalSearchParams } from 'expo-router';
 import { VideoTrack } from '@livekit/react-native';
@@ -14,7 +14,7 @@ import { Avatar } from '../../src/components/Avatar';
 import { LineArt } from '../../src/components/LineArt';
 import { Press, RoundButton, tap } from '../../src/components/ui';
 import { haptic } from '../../src/haptics';
-import { BubbleIcon, ChevronDownIcon, HeadphonesSlashIcon, MicIcon, MicSlashIcon, PhoneDownIcon, ScreenIcon, SpeakerIcon, UserPlusIcon, VideoIcon } from '../../src/icons';
+import { AudioRouteIcon, BubbleIcon, ChevronDownIcon, EarpieceIcon, HeadphonesSlashIcon, MicIcon, MicSlashIcon, PhoneDownIcon, ScreenIcon, SpeakerIcon, UserPlusIcon, VideoIcon } from '../../src/icons';
 import { voiceMembers } from '../../src/format';
 import { openChat, openGroupPicker } from '../../src/nav';
 import { CallDuration } from '../../src/shell/CallPill';
@@ -53,6 +53,16 @@ export default function Room() {
   );
 }
 
+/** iOS opens a picker. On Android name the next target: Bluetooth can override the initial preference. */
+function OutputButton() {
+  const { t } = useT();
+  const speaker = useVoice((s) => s.speaker);
+  const picker = Platform.OS === 'ios';
+  const OutputIcon = picker ? AudioRouteIcon : speaker ? EarpieceIcon : SpeakerIcon;
+  const label = picker ? t('shell.call.pickOutput') : speaker ? t('m.useEarpiece') : t('m.useSpeaker');
+  return <RoundButton label={label} onPress={() => void toggleSpeaker()}>{(c) => <OutputIcon size={22} color={c} />}</RoundButton>;
+}
+
 /** Down to the app (the call goes on, in the tab bar's accessory), the room and its timer, the audio output, and — in a DM or group — adding people. */
 function TopBar({ title, live, dmId }: { title: string; live: boolean; dmId?: string }) {
   const { t } = useT();
@@ -67,7 +77,7 @@ function TopBar({ title, live, dmId }: { title: string; live: boolean; dmId?: st
           </View>
         ) : null}
       </View>
-      {live ? <RoundButton label={t('shell.call.pickOutput')} onPress={() => void toggleSpeaker()}>{(c) => <SpeakerIcon size={22} color={c} />}</RoundButton> : null}
+      {live ? <OutputButton /> : null}
       {dmId ? <RoundButton label={t('chat.addPeople')} onPress={() => openGroupPicker(dmId)}>{(c) => <UserPlusIcon size={22} color={c} />}</RoundButton> : null}
     </View>
   );

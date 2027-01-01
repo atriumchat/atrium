@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 import { Avatar } from '../ui/Avatar';
 import type { User } from '../types';
+import { PhoneIcon, UsersIcon } from '../ui/icons';
 
-/** A call that's on, in a list row (from Webex): a white dot and its running time or headcount in a quiet pill. */
-export function CallPill({ children }: { children: ReactNode }) {
+/** Distinguish a room headcount from an ongoing call's elapsed time. */
+export function CallPill({ children, count = false }: { children: ReactNode; count?: boolean }) {
   return (
-    <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/[0.08] px-2 text-[12px] font-medium leading-6 tabular-nums text-foreground">
-      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-foreground" />
+    <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-white/[0.08] px-1.5 text-[12px] font-medium tabular-nums text-foreground">
+      {count ? <UsersIcon size={12} /> : <PhoneIcon size={12} />}
       {children}
     </span>
   );

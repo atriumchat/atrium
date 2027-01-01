@@ -41,7 +41,7 @@ export default function TabsLayout() {
         {hasAccessory && inCall ? <NativeTabs.BottomAccessory><CallAccessory /></NativeTabs.BottomAccessory> : null}
         <NativeTabs.Trigger name="index">
           <NativeTabs.Trigger.Label>{t('shell.tab.home')}</NativeTabs.Trigger.Label>
-          {icons.home ? <NativeTabs.Trigger.Icon src={{ default: icons.home, selected: icons.homeOn ?? icons.home }} renderingMode="template" /> : null}
+          {icons.home ? <NativeTabs.Trigger.Icon src={icons.home} renderingMode="template" /> : null}
           {badge(home)}
         </NativeTabs.Trigger>
         <NativeTabs.Trigger name="server">

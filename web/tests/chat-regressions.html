@@ -19,7 +19,7 @@ import { Login } from '/src/account/Login.tsx';
 import { ChatView } from '/src/chat/ChatView.tsx';
 import { ensureHistory } from '/src/chat/history.ts';
 import { GroupPicker } from '/src/people/GroupPicker.tsx';
-import { connectSocket, disconnectSocket, getSocket } from '/src/socket.ts';
+import { connectSocket, disconnectSocket, getSocket, messageSound } from '/src/socket.ts';
 import { homeBadgeCount } from '/src/shell/Content.tsx';
 import { SettingsDialog } from '/src/shell/SettingsDialog.tsx';
 import { Sidebar } from '/src/shell/Sidebar.tsx';
@@ -113,6 +113,35 @@ run.onclick = async () => {
   const priorDraft = sessionStorage.getItem(historyDraftKey);
   sessionStorage.removeItem(historyDraftKey);
   try {
+    await check('Channel mute silences mentions and messages, keeps badges, and respects expiry and reconnect', async () => {
+      const incoming = { ...message('hello'), userId: alice.id };
+      const mention = { ...incoming, mentions: [me.id] };
+      const mutedChannels = [channel.id];
+      const account = { ...bootstrap(), channels: [channel], mutedChannels };
+      initStore(account);
+      equal([messageSound(incoming, false), messageSound(mention, false)], [null, null]);
+      equal(messageSound({...incoming, dm: true, channelId: dm(alice).id}, false), 'message');
+      connectSocket('fixture', () => {});
+      const socket = getSocket();
+      socket.listeners('message:new')[0](mention);
+      equal([get().unread[channel.id], get().mentions[channel.id]], [1, 1]);
+      // Clock skew is deliberate. The server reports 180 ms of a temporary mute left.
+      initStore({ ...account, muteTime: 5000, mutedUntil: { [channel.id]: 5180 } });
+      equal(messageSound(mention, true, true), null);
+      await waitFor(() => !get().mutedChannels.length);
+      equal([messageSound(incoming, false), messageSound(mention, false), messageSound(mention, true, false)], ['message', 'mention', null]);
+      const event = socket.listeners('channels:muted')[0];
+      event(mutedChannels, { muteTime: 6000, mutedUntil: { [channel.id]: 6120 } });
+      event(mutedChannels, { muteTime: 6100, mutedUntil: {} });
+      initStore({ ...bootstrap(), muteTime: 5900, mutedUntil: {} });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      equal(messageSound(mention, false), null);
+      event([]);
+      equal(messageSound(mention, false), 'mention');
+      patch({ myStatus: 'dnd' });
+      equal(messageSound(mention, false), null);
+    });
+
     await check('Failed warm-up surfaces in the open chat and retries without changing chats', async () => {
       const response = deferred();
       let requests = 0;

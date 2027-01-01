@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Room } from 'livekit-client';
+import { isCallBackground, watchCallBackground } from './background';
 import { useStore } from '../store';
 import { t } from '../i18n';
 
@@ -154,9 +155,7 @@ export async function readStats(room: Room, prev: StatsMemory | null): Promise<{
  */
 const listeners = new Set<() => void>();
 let current: CallStats | null = null;
-/** The call being polled right now, and the one `current` was measured on. */
 let polled: Room | null = null;
-let measured: Room | null = null;
 let memory: StatsMemory | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 // Bumped on every stop, so a getStats() still in flight when the call changes is thrown away.
@@ -170,9 +169,7 @@ function publish(stats: CallStats | null) {
 function syncPoller() {
   const { room, voiceStatus, voiceRecovery } = useStore.getState();
   const live = room && voiceStatus === 'connected' && !voiceRecovery ? room : null;
-  // Numbers from a call that's over (or another one) mustn't stay on screen.
-  if (current && measured !== live) publish(null);
-  const want = live && listeners.size > 0 && !document.hidden ? live : null;
+  const want = live && listeners.size > 0 && !isCallBackground() ? live : null;
   if (want === polled) return;
   if (timer) clearInterval(timer);
   timer = null;
@@ -180,6 +177,8 @@ function syncPoller() {
   // Totals from before a pause would turn into a rate averaged over the whole gap.
   memory = null;
   polled = want;
+  // Do not carry a quality indication across a pause, recovery or change of room.
+  if (current) publish(null);
   if (!want) return;
   const mine = generation;
   let inFlight = false;
@@ -190,7 +189,6 @@ function syncPoller() {
       const r = await readStats(want, memory);
       if (mine !== generation) return;
       memory = r.memory;
-      measured = want;
       publish(r.stats);
     } catch {
       if (mine !== generation) return;
@@ -208,7 +206,7 @@ if (typeof document !== 'undefined') {
   useStore.subscribe((s, prev) => {
     if (s.room !== prev.room || s.voiceStatus !== prev.voiceStatus || s.voiceRecovery !== prev.voiceRecovery) syncPoller();
   });
-  document.addEventListener('visibilitychange', syncPoller);
+  watchCallBackground(syncPoller);
 }
 
 function subscribe(listener: () => void) {

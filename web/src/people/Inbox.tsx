@@ -9,8 +9,8 @@ import { Avatar } from '../ui/Avatar';
 import { Markdown } from '../ui/Markdown';
 import { EmptyState } from '../ui/Illustrations';
 import { openMessage } from '../chat/messageNavigation';
-import { BellIcon, InboxArrowDownIcon } from '@heroicons/react/24/solid';
-import { AtIcon, ReplyIcon } from '../ui/icons';
+import { BellAlertIcon, BellIcon } from '@heroicons/react/24/solid';
+import { AtIcon, ReadIcon, ReplyIcon, UnreadIcon } from '../ui/icons';
 
 /**
  * Notifications: every message that mentions you (or everyone) or answers you, from all channels and your DMs,
@@ -48,13 +48,16 @@ export function InboxButton({ compact = false, inHeader = false }: { compact?: b
     } catch (error) { if (epoch === getSessionEpoch()) showError(String(error)); }
   }
 
+  const Bell = total ? BellAlertIcon : BellIcon;
+  const label = total ? t('people.inbox.titleNew', { n: total }) : t('people.inbox.title');
   return (
     <><UnreadButton compact={compact} inHeader={inHeader} /><Popover isOpen={open} onOpenChange={setOpen}>
       <Popover.Trigger
-        aria-label={total ? t('people.inbox.titleNew', { n: total }) : t('people.inbox.title')}
+        aria-label={label}
+        title={label}
         className={inHeader ? "relative header-action" : `relative flex shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-white/10 data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-focus ${compact ? 'h-8 w-8 text-foreground' : 'h-10 w-10 text-foreground'}`}
       >
-        <BellIcon className={compact ? "size-[18px]" : "size-5"} aria-hidden="true" />
+        <Bell className={compact ? "size-[18px]" : "size-5"} aria-hidden="true" />
         {total > 0 && (
           <span className="absolute -right-0.5 -top-0.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[10px] font-medium leading-[18px] text-white ring-2 ring-[var(--app-window)]">
             {total > 99 ? '99+' : total}
@@ -134,6 +137,7 @@ function InboxRow({ item, onOpen }: { item: InboxItem; onOpen: () => void }) {
   return (
     <button
       onClick={onOpen}
+      aria-description={item.unread ? t('people.inbox.new') : undefined}
       aria-label={`${author?.name ?? t('people.inbox.someone')}, ${where}, ${answersMe ? t('people.inbox.reply') : t('people.inbox.mention')}`}
       className={`flex w-full items-start gap-3 rounded-surface px-3 py-2.5 text-left transition-colors hover:bg-white/[0.06] ${item.unread ? 'bg-white/[0.04]' : ''}`}
     >
@@ -187,9 +191,18 @@ function UnreadButton({ compact, inHeader }: { compact: boolean; inHeader: boole
       catch(e) { showError(String(e)); }
     }
   }
-  return <Popover isOpen={open} onOpenChange={setOpen}><Popover.Trigger aria-label={t('chat.tools.divider')} title={t('chat.tools.divider')} className={inHeader ? "relative header-action" : `relative grid ${compact ? 'size-8' : 'size-10'} place-items-center rounded-full hover:bg-white/10`}>
-    <InboxArrowDownIcon className={compact ? "size-[18px]" : "size-5"} aria-hidden="true" />{rows.length > 0 && <span className="absolute right-1 top-1 size-2 rounded-full bg-accent"/>}
-    </Popover.Trigger><Popover.Content placement="bottom end" className="w-72 max-w-[90vw]"><Popover.Dialog aria-label={t('chat.tools.divider')} className="max-h-[65vh] overflow-y-auto p-3">
+  const Mail = rows.length ? UnreadIcon : ReadIcon;
+  const label = t('chat.tools.divider');
+  return <Popover isOpen={open} onOpenChange={setOpen}>
+    <Popover.Trigger
+      aria-label={label}
+      title={label}
+      className={inHeader ? "relative header-action" : `relative grid shrink-0 ${compact ? 'size-8' : 'size-10'} place-items-center rounded-full outline-none hover:bg-white/10 data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-focus`}
+    >
+      <Mail size={compact ? 18 : 20} />
+      {rows.length > 0 && <span aria-hidden className="absolute right-1 top-1 size-2 rounded-full bg-accent ring-2 ring-[var(--app-window)]" />}
+    </Popover.Trigger>
+    <Popover.Content placement="bottom end" className="w-72 max-w-[90vw]"><Popover.Dialog aria-label={t('chat.tools.divider')} className="max-h-[65vh] overflow-y-auto p-3">
     <h2 className="mb-2 px-2 font-medium">{t('chat.tools.divider')}</h2>
     {rows.length ? rows.map(row => <button key={row.id} onClick={() => void visit(row.id)} className="flex w-full items-center justify-between gap-2 rounded-xl p-2 text-left hover:bg-white/10"><span className="truncate">{row.title}</span><span className="text-sm text-muted">{row.count}</span></button>) : <p className="px-2 py-3 text-sm text-muted">{t('chat.tools.empty')}</p>}
     </Popover.Dialog></Popover.Content></Popover>;

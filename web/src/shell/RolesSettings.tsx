@@ -165,7 +165,10 @@ function RoleEditor({ role, onDone }: { role?: Role; onDone: () => void }) {
               onChange={() => setPermissions((list) => (list.includes(p) ? list.filter((x) => x !== p) : [...list, p]))}
             >
               <Switch.Content className="flex w-full items-center justify-between gap-3">
-                <Label className="min-w-0 truncate text-[14px] font-medium max-md:text-[16px] max-md:font-normal">{t(`settings.roles.perm.${p}` as const)}</Label>
+                <Label className="flex min-w-0 flex-col gap-0.5 whitespace-normal text-left">
+                  <span className="text-[14px] font-medium max-md:text-[16px] max-md:font-normal">{t(`settings.roles.perm.${p}` as const)}</span>
+                  <span className="text-[13px] font-normal leading-snug text-muted">{t(`settings.roles.hint.${p}` as const)}</span>
+                </Label>
                 <Switch.Control className="shrink-0 [--switch-control-bg:rgb(255_255_255/0.16)]">
                   <Switch.Thumb />
                 </Switch.Control>

@@ -68,6 +68,9 @@ export const account = {
   'account.password.mismatch': 'Пароли не совпадают',
   'account.password.othersSignOut': 'Остальные устройства выйдут из аккаунта',
 
+  'account.recovery.help': 'Если забудете пароль, войти снова помогут ник и ключ.',
+  'account.recovery.save': 'Сохраните ключ в менеджере паролей. После закрытия окна его нельзя будет посмотреть снова.',
+  'account.recovery.replace': 'Как только создадите новый ключ, старый перестанет работать.',
   'account.recovery.title': 'Ключ восстановления',
   'account.recovery.exists': 'Создан',
   'account.recovery.missing': 'Не создан',

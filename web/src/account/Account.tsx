@@ -252,6 +252,7 @@ function RecoveryRow() {
         action={has ? t('account.recovery.renew') : t('account.recovery.create')}
         onPress={sub.show}
       />
+      <p className="mt-1 text-[13px] leading-snug text-muted max-md:px-4">{t('account.recovery.help')}</p>
       <RecoveryPage key={sub.key} open={sub.open} onClose={sub.hide} />
     </>
   );
@@ -262,6 +263,7 @@ const KEPT = 'text-here [--button-fg:var(--room-here)] [&_svg]:size-3.5';
 
 /** Asks for the password, then shows the new key to copy or download: the old one stops working at that moment. */
 function RecoveryPage({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const has = useStore((s) => s.hasRecoveryKey);
   const { t } = useT();
   const name = useStore((s) => s.me?.name ?? '');
   const serverName = useStore((s) => s.serverName);
@@ -297,11 +299,14 @@ function RecoveryPage({ open, onClose }: { open: boolean; onClose: () => void })
           <Primary onPress={onClose}>{t('account.recovery.done')}</Primary>
         ) : (
           <Primary type="submit" form={form} isPending={busy} isDisabled={!password}>
-            {t('account.recovery.create')}
+            {t(has ? 'account.recovery.renew' : 'account.recovery.create')}
           </Primary>
         )
       }
     >
+      <p className="mb-3 text-[14px] leading-snug text-muted">
+        {t(key ? 'account.recovery.save' : has ? 'account.recovery.replace' : 'account.recovery.help')}
+      </p>
       {key ? (
         <div className="max-md:mt-2">
           <div className="flex items-center rounded-[12px] border border-white/[0.07] bg-white/[0.03] py-1.5 pl-11 pr-1.5">

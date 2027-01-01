@@ -5,13 +5,14 @@ import { applyUnreadMarker, getSessionEpoch, patchMessage, showError, useStore }
 import { useT } from '../i18n';
 import { EmojiText } from '../ui/EmojiText';
 import { EmojiGrid } from '../ui/EmojiPicker';
-import { mentionsToNames } from '../ui/Markdown';
+import { mentionsToNames, plainText } from '../ui/Markdown';
 import { ContextMenu, Menu, MenuItem, MenuSeparator, useContextMenu, type MenuSpec } from '../ui/Menu';
-import { CopyIcon, LinkIcon, PencilIcon, PinIcon, ReplyIcon, SmileIcon, TrashIcon, UnreadIcon } from '../ui/icons';
+import { CopyIcon, DotsIcon, LinkIcon, PaperclipIcon, PencilIcon, PinIcon, ReactionIcon, ReplyIcon, StickerIcon, TrashIcon, UnpinIcon, UnreadIcon } from '../ui/icons';
 import type { Message } from '../types';
-import { BookmarkIcon, EllipsisHorizontalIcon } from '@heroicons/react/24/solid';
+import { GifIcon, PhotoIcon } from '@heroicons/react/24/solid';
 import { copyMessageLink, openMessage } from './messageNavigation';
 import { copyText } from './imageCopy';
+import { dateOnly, fullStamp } from './format';
 
 export function MessageRoute() {
   useEffect(() => {
@@ -89,11 +90,11 @@ export function useMessageMenu(message: Message, actions: MessageActions) {
       </div>
     ),
     children: [
-      <MenuItem key="react" id="react" label={t('chat.addReaction')} icon={<SmileIcon />} />,
+      <MenuItem key="react" id="react" label={t('chat.addReaction')} icon={<ReactionIcon />} />,
       <MenuItem key="reply" id="reply" label={t('chat.reply')} icon={<ReplyIcon />} />,
       actions.onEdit && <MenuItem key="edit" id="edit" label={t('chat.edit')} icon={<PencilIcon />} />,
       !!message.content && <MenuItem key="copy" id="copy" label={t('chat.menu.copyText')} icon={<CopyIcon />} />,
-      allowed && <MenuItem key="pin" id="pin" label={t(message.pinned ? 'chat.tools.unpin' : 'chat.tools.pin')} icon={<PinIcon />} />,
+      allowed && <MenuItem key="pin" id="pin" label={t(message.pinned ? 'chat.tools.unpin' : 'chat.tools.pin')} icon={message.pinned ? <UnpinIcon /> : <PinIcon />} />,
       <MenuItem key="unread" id="unread" label={t('chat.tools.unread')} icon={<UnreadIcon />} />,
       <MenuItem key="link" id="link" label={t('chat.tools.link')} icon={<LinkIcon />} />,
       actions.onDelete && <MenuSeparator key="separator" />,
@@ -132,7 +133,40 @@ export function MessageTools({menu, className}: {menu: ReturnType<typeof useMess
   const { t } = useT();
   const [open, setOpen] = useState(false);
   return <Menu {...menu.spec(() => setOpen(false))} isOpen={open} onOpenChange={setOpen} triggerLabel={t('chat.actions')} triggerClassName={className}
-    trigger={<EllipsisHorizontalIcon className="size-[18px]" aria-hidden="true" />} />;
+    trigger={<DotsIcon size={18} />} />;
+}
+
+function PinPreview({ message, onOpen }: { message: Message; onOpen: () => void }) {
+  const { t } = useT();
+  const users = useStore(s => s.users);
+  const blocked = useStore(s => s.blocked.includes(message.userId));
+  const attachment = message.attachments[0];
+  const type = attachment?.kind;
+  const fileLabel = type === 'file' ? attachment.name || t('chat.attachment')
+    : type === 'klipy' || type === 'giphy' ? t('chat.expression.gif')
+    : type === 'sticker' ? attachment.description || t('chat.pin.sticker')
+    : t('chat.attach.image');
+  return (
+    <button className="block w-full rounded-row px-3 py-2 text-left outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus" onClick={onOpen}>
+      <span className="flex items-center justify-between gap-2">
+        <span className="truncate text-sm font-medium">{users[message.userId]?.name}</span>
+        <time title={fullStamp(message.createdAt)} dateTime={new Date(message.createdAt).toISOString()} className="shrink-0 text-xs text-muted">
+          {dateOnly(message.createdAt, { day: 'numeric', month: 'short', year: 'numeric' })}
+        </time>
+      </span>
+      {blocked ? <span className="text-sm text-muted">{t('chat.blocked.label')}</span> : <>
+        {message.content && <span className="line-clamp-2 break-words text-sm text-muted"><EmojiText text={plainText(message.content, users)} /></span>}
+        {attachment && <span className="flex items-center gap-1.5 text-sm text-muted">
+          <span aria-hidden="true" className="shrink-0 [&_svg]:size-3.5">
+            {type === 'file' ? <PaperclipIcon /> : type === 'sticker' ? <StickerIcon />
+              : type === 'klipy' || type === 'giphy' ? <GifIcon /> : <PhotoIcon />}
+          </span>
+          <span className="min-w-0 truncate" title={fileLabel}>{fileLabel}</span>
+          {message.attachments.length > 1 && <span>+{message.attachments.length - 1}</span>}
+        </span>}
+      </>}
+    </button>
+  );
 }
 
 export function PinsButton({channel}: {channel: string}) {
@@ -141,8 +175,7 @@ export function PinsButton({channel}: {channel: string}) {
   const [items,setItems] = useState<Message[] | null>(null);
   const [failed,setFailed] = useState(false);
   const [revision,bump] = useState(0);
-  const users = useStore(s => s.users);
-  const blocked = useStore(s => s.blocked);
+  const canPin = useStore(s => s.permissions.includes('manageMessages'));
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -153,14 +186,15 @@ export function PinsButton({channel}: {channel: string}) {
     return () => { active = false; window.removeEventListener('atrium:pins', changed); };
   }, [open, channel, revision]);
   return <Popover isOpen={open} onOpenChange={v => {setOpen(v); if (v) setItems(null);}}>
-    <Popover.Trigger className="header-action" aria-label={t('chat.tools.pins')} title={t('chat.tools.pins')}><BookmarkIcon className="size-5" aria-hidden="true" /></Popover.Trigger>
+    <Popover.Trigger className="header-action" aria-label={t('chat.tools.pins')} title={t('chat.tools.pins')}><PinIcon /></Popover.Trigger>
     <Popover.Content placement="bottom end" className="w-80 max-w-[90vw]"><Popover.Dialog aria-label={t('chat.tools.pins')} className="max-h-[65vh] overflow-y-auto p-2">
       <h2 className="px-3 pb-2 pt-1 font-medium">{t('chat.tools.pins')}</h2>
       {failed ? <button onClick={() => bump(n => n+1)}>{t('chat.retryHistory')}</button> : !items?.length ?
-        <p className="px-2 py-3 text-sm text-muted">{t(items ? 'chat.tools.noPins' : 'people.inbox.loading')}</p> :
-        items.map(m => <button key={m.id} className="block w-full rounded-row px-3 py-2 text-left outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus" onClick={() => {setOpen(false); void openMessage(m.id);}}>
-          <span className="block text-sm font-medium">{users[m.userId]?.name}</span><span className="line-clamp-2 text-sm text-muted"><EmojiText text={blocked.includes(m.userId) ? t('chat.blocked.label') : m.content || t('chat.attachment')} /></span>
-        </button>)}
+        <div className="px-3 py-2 text-sm text-muted">
+          <p>{t(items ? 'chat.tools.noPins' : 'people.inbox.loading')}</p>
+          {items && <p className="mt-1">{t(canPin ? 'chat.pin.how' : 'chat.pin.who')}</p>}
+        </div> :
+        items.map(m => <PinPreview key={m.id} message={m} onOpen={() => { setOpen(false); void openMessage(m.id); }} />)}
     </Popover.Dialog></Popover.Content>
   </Popover>;
 }

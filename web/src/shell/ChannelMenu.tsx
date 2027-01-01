@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Button, Input, TextField } from '@heroui/react';
 import { api } from '../api';
-import { addDm, markRead, selectChannel, setChannels, setVoiceChat, showError, useStore, voiceMembers } from '../store';
+import { addDm, channelMuteState, getSessionEpoch, markRead, selectChannel, setChannels, setVoiceChat, showError, useStore, voiceMembers } from '../store';
 import { sendMessage } from '../socket';
 import { localeOf, useT } from '../i18n';
 import { roomToken } from '../ui/Markdown';
@@ -9,9 +9,10 @@ import { Avatar } from '../ui/Avatar';
 import type { Channel } from '../types';
 import { ConfirmDialog, Dialog } from '../ui/Dialog';
 import { EmptyState } from '../ui/Illustrations';
-import { BellIcon, BellSlashIcon, BubbleIcon, CheckIcon, FolderIcon, LockIcon, PencilIcon, SearchIcon, TrashIcon, UserPlusIcon } from '../ui/icons';
-import { ContextMenu, Menu, MenuItem, MenuSeparator, useContextMenu, type MenuSpec } from '../ui/Menu';
+import { BellIcon, BellSlashIcon, BubbleIcon, CheckIcon, FolderIcon, LockIcon, PencilIcon, ReadIcon, SearchIcon, TrashIcon, UserPlusIcon } from '../ui/icons';
+import { ContextMenu, Menu, MenuItem, MenuSeparator, SubMenu, useContextMenu, type MenuSpec } from '../ui/Menu';
 import { ChannelAccessDialog } from './ChannelAccess';
+import { DURATIONS, untilText } from './MeCard';
 import { EllipsisHorizontalIcon } from '@heroicons/react/24/solid';
 import { CopyButton } from '../ui/CopyButton';
 import { useMyInvite } from '../people/Invites';
@@ -30,6 +31,7 @@ function useChannelMenu(channelId: string) {
   const canManage = useStore((s) => s.canManageChannels);
   const unread = useStore((s) => s.unread[channelId] ?? 0);
   const muted = useStore((s) => s.mutedChannels.includes(channelId));
+  const until = useStore((s) => s.mutedUntil === null ? null : s.mutedUntil[channelId]);
   // Which channel a dialog is for: the same menu may be showing another channel once this one is gone.
   const [dialog, setDialog] = useState<{ action: 'invite' | 'rename' | 'move' | 'access' | 'delete'; id: string } | null>(null);
   const hasCategories = useStore((s) => s.categories.length > 0);
@@ -37,11 +39,15 @@ function useChannelMenu(channelId: string) {
   if (!channel) return { channel: undefined, spec: null, dialogs: null };
   const isText = channel.kind === 'text';
 
-  async function run(action: Action) {
+  async function run(action: Action, minutes?: number) {
     if (!channel) return;
     try {
       if (action === 'read') markRead(channel.id);
-      if (action === 'mute') useStore.setState({ mutedChannels: await api.muteChannel(channel.id, !muted) });
+      if (action === 'mute') {
+        const epoch = getSessionEpoch();
+        const state = await api.muteChannel(channel.id, !muted, minutes || undefined);
+        if (epoch === getSessionEpoch()) useStore.setState(channelMuteState(Array.isArray(state) ? { mutedChannels: state } : state));
+      }
       if (action === 'chat') {
         selectChannel(channel.id);
         setVoiceChat(true);
@@ -57,8 +63,16 @@ function useChannelMenu(channelId: string) {
     onAction: (key) => void run(key as Action),
     children: [
       // Nothing to read isn't a reason to hide it: the row stays, greyed.
-      isText && <MenuItem key="read" id="read" label={t('shell.menu.markRead')} icon={<CheckIcon />} disabled={unread === 0} />,
-      isText && <MenuItem key="mute" id="mute" label={muted ? t('shell.menu.unmute') : t('shell.menu.mute')} icon={muted ? <BellIcon /> : <BellSlashIcon />} />,
+      isText && <MenuItem key="read" id="read" label={t('shell.menu.markRead')} icon={<ReadIcon />} disabled={unread === 0} />,
+      isText && (!muted && until !== null ? (
+        <SubMenu key="duration" id="duration" label={t('shell.menu.mute')} description={t('chat.mute.description')} icon={<BellSlashIcon />}
+          onAction={(key) => void run('mute', Number(key))}>
+          {DURATIONS.map(([minutes, key]) => <MenuItem key={minutes} id={String(minutes)} label={minutes ? t(key) : t('chat.mute.manual')} />)}
+        </SubMenu>
+      ) : (
+        <MenuItem key="mute" id="mute" label={muted ? t('shell.menu.unmute') : t('shell.menu.mute')}
+          description={until ? untilText(until) : t('chat.mute.description')} icon={muted ? <BellIcon /> : <BellSlashIcon />} />
+      )),
       !isText && <MenuItem key="chat" id="chat" label={t('shell.menu.openChat')} icon={<BubbleIcon />} />,
       !isText && <MenuItem key="invite" id="invite" label={t('shell.menu.inviteToRoom')} icon={<UserPlusIcon />} />,
       canManage && <MenuSeparator key="admin" />,

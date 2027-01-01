@@ -138,7 +138,14 @@ export type CallState = {
   startedAt: number | null;
 };
 
-export type Bootstrap = {
+export type ChannelMutes = {
+  mutedChannels: string[];
+  /** A server without timed mutes only sends the list. */
+  mutedUntil?: Record<string, number>;
+  muteTime?: number;
+};
+
+export type Bootstrap = ChannelMutes & {
   messageReceipts?: boolean;
   me: User;
   users: User[];
@@ -157,7 +164,6 @@ export type Bootstrap = {
   /** Since roles: every role, highest first, and what you may do. */
   roles?: Role[];
   permissions?: Permission[];
-  mutedChannels: string[];
   /** Unread messages and unread mentions of you, per channel and DM, from the server's read marks. */
   firstUnread?: Record<string, string>;
   manualUnread?: Record<string, string>;

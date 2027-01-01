@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RoomEvent } from 'livekit-client';
+import { Track } from 'livekit-client';
+import { getCallOutputContext } from './output';
+import { useCallBackground } from './background';
+import { keyLabel } from '../prefs';
 import { Label, ListBox, Select } from '@heroui/react';
 import { ChevronDownIcon } from '@heroicons/react/24/solid';
 import { useT, type Key } from '../i18n';
 import { useStore } from '../store';
-import { Row, Secondary, fieldLabel } from '../ui/settings';
-import { getPreferredDevice, listDevices, setPreferredDevice, type AudioDeviceKind } from './devices';
+import { Row, Secondary, Primary, fieldLabel } from '../ui/settings';
+import { deviceChoice, refreshDevices, setPreferredDevice, useDeviceInventory, type AudioDeviceKind, type DeviceChoice } from './devices';
 import { MicTestFailure, runMicTest, supportsMicTest, supportsOutputSelection, type MicTestError } from './micTest';
 
 const ERROR: Record<MicTestError, Key> = {
@@ -18,36 +21,32 @@ const ERROR: Record<MicTestError, Key> = {
   noise: 'voice.micTest.noiseError',
 };
 
-type DeviceLists = Record<AudioDeviceKind, MediaDeviceInfo[]>;
+export type TestMeter = React.RefObject<((db: number) => void) | null>;
 type Phase = 'idle' | 'requesting' | 'running';
 
 type MediaDevicesWithOutput = MediaDevices & { selectAudioOutput?: () => Promise<MediaDeviceInfo> };
 
-export function VoiceDevices() {
+export function VoiceDevices({ testMeter, inputVolume, outputVolume }: {
+  testMeter?: TestMeter;
+  inputVolume?: React.ReactNode;
+  outputVolume?: React.ReactNode;
+}) {
   const { t } = useT();
   const callActive = useStore((s) => s.voiceStatus !== 'idle');
   const noise = useStore((s) => s.voicePrefs.noise);
-  const [input, setInput] = useState(() => getPreferredDevice('audioinput') ?? 'default');
-  const [output, setOutput] = useState(() => getPreferredDevice('audiooutput') ?? 'default');
-  const [devices, setDevices] = useState<DeviceLists>({ audioinput: [], audiooutput: [] });
+  const devices = useDeviceInventory();
+  const canSelectOutput = supportsOutputSelection();
+  const input = deviceChoice(devices, 'audioinput');
+  const output = deviceChoice(devices, 'audiooutput', canSelectOutput);
   const [phase, setPhase] = useState<Phase>('idle');
   const [raw, setRaw] = useState<number>();
-  const room = useStore((s) => s.room);
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<MicTestError | null>(null);
   const [choosingOutput, setChoosingOutput] = useState(false);
   const operation = useRef<AbortController | null>(null);
   const mounted = useRef(false);
-  const enumeration = useRef(0);
   const media = navigator.mediaDevices as MediaDevicesWithOutput | undefined;
-  const canSelectOutput = supportsOutputSelection();
   const canTest = supportsMicTest();
-
-  const refreshDevices = useCallback(async () => {
-    const request = ++enumeration.current;
-    const [microphones, speakers] = await Promise.all([listDevices('audioinput', false), listDevices('audiooutput', false)]);
-    if (mounted.current && request === enumeration.current) setDevices({ audioinput: microphones, audiooutput: speakers });
-  }, []);
 
   const cancel = useCallback(() => {
     operation.current?.abort();
@@ -56,13 +55,11 @@ export function VoiceDevices() {
     setRaw(undefined);
     setError(null);
     setPhase('idle');
-  }, []);
+    testMeter?.current?.(-100);
+  }, [testMeter]);
 
   useEffect(() => {
     mounted.current = true;
-    void refreshDevices();
-    media?.addEventListener('devicechange', refreshDevices);
-    room?.on(RoomEvent.ActiveDeviceChanged, refreshDevices);
     // Stop synchronously when the app starts joining a call, before the call can acquire its microphone.
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.voiceStatus !== 'idle' && prev.voiceStatus === 'idle') cancel();
@@ -74,19 +71,13 @@ export function VoiceDevices() {
       operation.current?.abort();
       operation.current = null;
       window.removeEventListener('pagehide', onPageHide);
-      room?.off(RoomEvent.ActiveDeviceChanged, refreshDevices);
-      media?.removeEventListener('devicechange', refreshDevices);
       unsubscribe();
     };
-  }, [cancel, media, refreshDevices, room]);
+  }, [cancel]);
 
   const pick = (kind: AudioDeviceKind, id: string) => {
     cancel();
-    void setPreferredDevice(kind, id).then((ok) => {
-      if (!mounted.current || !ok) return;
-      if (kind === 'audioinput') setInput(id);
-      else setOutput(id);
-    });
+    void setPreferredDevice(kind, id);
   };
 
   const chooseOutput = async () => {
@@ -96,7 +87,7 @@ export function VoiceDevices() {
     try {
       const picked = await media.selectAudioOutput();
       if (mounted.current) {
-        setDevices((current) => ({ ...current, audiooutput: [...current.audiooutput.filter((device) => device.deviceId !== picked.deviceId), picked] }));
+        void refreshDevices();
         pick('audiooutput', picked.deviceId);
       }
     } catch {
@@ -114,18 +105,25 @@ export function VoiceDevices() {
     setPhase('requesting');
     try {
       await runMicTest({
-        inputId: input,
-        outputId: canSelectOutput ? output : 'default',
+        inputId: input.current,
+        outputId: output.current,
         noise,
         signal: controller.signal,
         onStarted: () => {
           setPhase('running');
           void refreshDevices();
         },
-        onLevel: (output, raw) => { setLevel(output); setRaw(raw); },
+        onLevel: (processed, raw) => {
+          setLevel(processed);
+          setRaw(raw);
+          const inputLevel = raw ?? processed;
+          testMeter?.current?.(inputLevel > 0 ? inputLevel * 0.6 - 60 : -100);
+        },
       });
     } catch (err) {
       if (controller.signal.aborted) return;
+      testMeter?.current?.(-100);
+      void refreshDevices();
       setError(err instanceof MicTestFailure ? err.reason : 'capture');
       setLevel(0);
       setRaw(undefined);
@@ -160,47 +158,52 @@ export function VoiceDevices() {
     requesting: 'voice.micTest.requesting',
     running: 'voice.micTest.running',
   };
-  const status = callActive ? 'voice.micTest.activeCall' : error ? ERROR[error] : canTest ? messages[phase] : ERROR.unsupported;
+  const status = error ? ERROR[error] : canTest ? messages[phase] : ERROR.unsupported;
 
   return (
     <>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3 border-b border-white/[0.07] py-3 max-md:px-4 md:gap-4">
-        <DeviceSelect
-          title={t('voice.devices.input')}
-          current={input}
-          devices={devices.audioinput}
-          active={room?.getActiveDevice('audioinput')}
-          onChange={(id) => pick('audioinput', id)}
-        />
-        <DeviceSelect
-          title={t('voice.devices.output')}
-          current={canSelectOutput ? output : 'default'}
-          devices={devices.audiooutput}
-          active={room?.getActiveDevice('audiooutput')}
-          onChange={(id) => pick('audiooutput', id)}
-          disabled={!canSelectOutput || choosingOutput}
-          hint={canSelectOutput ? undefined : t('voice.devices.systemOutput')}
-        />
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-5 max-md:px-4 max-md:pt-3 md:gap-6">
+        <div className="flex min-w-0 flex-col gap-4">
+          <DeviceSelect
+            title={t('voice.devices.input')}
+            device={input}
+            onChange={(id) => pick('audioinput', id)}
+          />
+          {inputVolume}
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <DeviceSelect
+            title={t('voice.devices.output')}
+            device={output}
+            onChange={(id) => pick('audiooutput', id)}
+            disabled={!canSelectOutput || choosingOutput}
+          />
+          {outputVolume}
+        </div>
       </div>
       {canSelectOutput && media?.selectAudioOutput && (
         <Row title={t('voice.devices.grant')}>
           <Secondary onPress={chooseOutput} isPending={choosingOutput}>{t('voice.devices.choose')}</Secondary>
         </Row>
       )}
-      <div className="flex flex-col gap-2 border-b border-white/[0.07] py-4 max-md:px-4">
-        <h3 className="text-[15px] font-medium">{t('voice.micTest.title')}</h3>
-        <div className="flex items-center gap-3">
-          <Secondary onPress={phase === 'idle' ? start : cancel} isDisabled={callActive || !canTest || choosingOutput}
-            className="min-w-28 shrink-0 whitespace-nowrap max-md:h-10! max-md:w-auto! max-md:text-[14px]!">
-            {t(button[phase])}
-          </Secondary>
-          <div className="min-w-0 flex-1 text-xs text-muted">
-            {raw !== undefined && <><span>{t('shell.audio.input')}</span><LevelRuler level={raw} label={t('shell.audio.input')} /></>}
-            <span>{t('shell.audio.processed')}</span>
-            <LevelRuler level={level} label={t('shell.audio.processed')} />
-          </div>
-        </div>
-        <p role="status" className={`text-[13px] ${error && !callActive ? 'text-danger' : 'text-muted'}`}>{t(status)}</p>
+      <div className="flex flex-col gap-2 border-b border-white/[0.07] pb-6 pt-5 max-md:px-4">
+        {callActive ? <InCallLevel /> : (
+          <>
+            <h3 className="text-[15px] font-medium">{t('voice.micTest.title')}</h3>
+            <div className="flex items-center gap-3">
+              <Primary onPress={phase === 'idle' ? start : cancel} isDisabled={!canTest || choosingOutput || input.pending || output.pending}
+                className="h-10! min-w-28 shrink-0 whitespace-nowrap max-md:w-auto! max-md:px-3! max-md:text-[14px]!">
+                {t(button[phase])}
+              </Primary>
+              <div className="min-w-0 flex-1 text-xs text-muted">
+                {raw !== undefined && <><span>{t('shell.audio.input')}</span><LevelRuler level={raw} label={t('shell.audio.input')} /></>}
+                {raw !== undefined && <span>{t('shell.audio.processed')}</span>}
+                <LevelRuler level={level} label={t('shell.audio.processed')} />
+              </div>
+            </div>
+            <p role="status" className={`text-[13px] ${error ? 'text-danger' : 'text-muted'}`}>{t(status)}</p>
+          </>
+        )}
       </div>
     </>
   );
@@ -212,37 +215,23 @@ function LevelRuler({ level, label }: { level: number; label: string }) {
   const active = Math.round(level / 100 * METER_SEGMENTS);
   return (
     <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={level}
-      className="grid min-w-0 flex-1 grid-cols-[repeat(40,minmax(0,1fr))] gap-px md:gap-0.5">
+      className="grid w-full min-w-0 grid-cols-[repeat(40,minmax(0,1fr))] gap-px md:gap-[3px]">
       {Array.from({ length: METER_SEGMENTS }, (_, i) => (
-        <span key={i} aria-hidden="true" className={`h-4 rounded-full ${i < active ? 'bg-[#ededef]' : 'bg-white/[0.11]'}`} />
+        <span key={i} aria-hidden="true" className={`h-6 rounded-full ${i < active ? 'bg-[#ededef]' : 'bg-white/[0.11]'}`} />
       ))}
     </div>
   );
 }
 
-function DeviceSelect({ title, current, active, devices, hint, disabled, onChange }: {
+function DeviceSelect({ title, device, disabled, onChange }: {
   title: string;
-  current: string;
-  devices: MediaDeviceInfo[];
-  active?: string;
-  hint?: string;
+  device: DeviceChoice;
   disabled?: boolean;
   onChange: (deviceId: string) => void;
 }) {
-  const { t } = useT();
-  const options = [
-    { id: 'default', label: t('voice.devices.system') },
-    ...devices.filter((device) => device.deviceId && device.deviceId !== 'default').map((device, index) => ({
-      id: device.deviceId,
-      label: device.label || t('voice.devices.number', { number: index + 1 }),
-    })),
-  ];
-  // LiveKit uses an empty sink id to mean the browser's default output.
-  const activeId = active === '' ? 'default' : active;
-  const activeLabel = activeId !== current && options.find((option) => option.id === activeId)?.label;
-  if (!options.some((option) => option.id === current)) {
-    options.push({ id: current, label: t('voice.devices.unavailable') });
-  }
+  const { current, options } = device;
+  const listed = options.some((option) => option.id === current);
+  const items = listed ? options : [...options, { id: current, name: device.label }];
 
   return (
     <div className="min-w-0">
@@ -250,30 +239,132 @@ function DeviceSelect({ title, current, active, devices, hint, disabled, onChang
       <Select
         aria-label={title}
         className="w-full min-w-0"
-        isDisabled={disabled}
+        isDisabled={disabled || device.pending}
         value={current}
         variant="secondary"
         onChange={(key) => {
           if (typeof key === 'string' && key !== current) onChange(key);
         }}
       >
-        <Select.Trigger className="flex min-h-10 h-auto! py-2 w-full min-w-0 items-center gap-2 rounded-row border border-white/[0.07] px-(--app-radius-row)">
-          <Select.Value className="min-w-0 whitespace-normal! wrap-anywhere text-left" />
+        <Select.Trigger className="flex h-10! min-h-10 w-full min-w-0 items-center justify-between! gap-2 rounded-full! border border-white/[0.07] px-4!">
+          <Select.Value title={device.label} className="min-w-0 flex-1 truncate text-left text-[14px]" />
           <ChevronDownIcon className="size-4 shrink-0 text-muted" aria-hidden="true" />
         </Select.Trigger>
         <Select.Popover className="max-w-[min(24rem,90vw)]">
-          <ListBox items={options} className="gap-0.5 p-2">
-            {({ id, label }) => (
-              <ListBox.Item id={id} textValue={label} className="min-h-9 rounded-surface px-3 py-2">
-                <Label className="min-w-0 flex-1 wrap-anywhere">{label}</Label>
+          <ListBox items={items} disabledKeys={listed ? [] : [current]} className="gap-0.5 p-2">
+            {({ id, name }) => (
+              <ListBox.Item id={id} textValue={name} className="min-h-9 rounded-surface px-3 py-2">
+                <Label className="min-w-0 flex-1 wrap-anywhere">{name}</Label>
                 <ListBox.ItemIndicator />
               </ListBox.Item>
             )}
           </ListBox>
         </Select.Popover>
       </Select>
-      {activeLabel && <p role="status" className="mt-1 wrap-anywhere text-[13px] text-muted">{t('shell.audio.active', { name: activeLabel })}</p>}
-      {hint && <p className="mt-1 text-[13px] text-muted">{hint}</p>}
+      <DeviceHint device={device} onChange={onChange} />
+    </div>
+  );
+}
+
+export function DeviceHint({ device, onChange }: { device: DeviceChoice; onChange: (id: string) => void }) {
+  const { t } = useT();
+  const { active, issue, canReset, current, pending } = device;
+  const retry = issue === 'voice.devices.failed' || (issue === 'voice.devices.denied' && !canReset);
+  const restore = !issue && active && current !== 'default';
+  if (!issue && !active) return null;
+  return (
+    <div className="mt-1 wrap-anywhere text-[13px] text-muted">
+      <div role="status">
+        {issue && <p className={device.missing ? 'text-warning' : undefined}>{t(issue)}</p>}
+        {active && <p>{t('shell.audio.active', { name: active })}</p>}
+      </div>
+      {(canReset || retry || restore) && (
+        <button type="button" className="min-h-8 rounded px-1 text-left text-foreground underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-focus"
+          disabled={pending} onClick={() => retry ? void refreshDevices() : onChange(restore ? current : 'default')}>
+          {t(retry ? 'voice.devices.refresh' : restore ? 'voice.devices.useSaved' : 'voice.devices.useDefault')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Read the post-processor track. Never acquire a second microphone, create an output
+ * context, turn on a muted track, or route microphone audio back to the speakers. */
+export function InCallLevel() {
+  const { t } = useT();
+  const room = useStore((s) => s.room);
+  const connected = useStore((s) => s.voiceStatus === 'connected');
+  const muted = useStore((s) => s.muted);
+  const deafened = useStore((s) => s.deafened);
+  const pushKey = useStore((s) => s.voicePrefs.ptt && !s.pttDown ? s.voicePrefs.pttKey : null);
+  const zero = useStore((s) => s.voicePrefs.inputVolume === 0);
+  const background = useCallBackground();
+  const [reading, setReading] = useState<{ level: number; hint: Key }>({ level: 0, hint: 'voice.micTest.noTrack' });
+  const blocked: Key | null = !connected ? 'voice.quality.connecting' : deafened ? 'voice.micTest.deafened'
+    : muted ? 'voice.micTest.muted' : pushKey ? 'voice.micTest.ptt' : zero ? 'voice.micTest.volumeZero' : null;
+  useEffect(() => {
+    if (background || blocked || !room) return;
+    let input: MediaStreamTrack | undefined;
+    let source: MediaStreamAudioSourceNode | undefined;
+    let analyser: AnalyserNode | undefined;
+    let last = performance.now();
+    const samples = new Float32Array(1024);
+    const update = (level: number, hint: Key) => {
+      setReading((previous) => previous.level === level && previous.hint === hint ? previous : { level, hint });
+    };
+    const cleanup = () => {
+      source?.disconnect();
+      source = undefined;
+      analyser?.disconnect();
+      analyser = undefined;
+    };
+    const read = () => {
+      const pub = room.localParticipant.getTrackPublication?.(Track.Source.Microphone);
+      const track = pub?.track;
+      const media = track?.sender?.track ?? track?.mediaStreamTrack;
+      const context = getCallOutputContext();
+      if (media !== input && !track?.isMuted && !pub?.isMuted) {
+        cleanup();
+        input = media;
+        last = performance.now();
+        if (context && media?.readyState === 'live') {
+          try {
+            source = context.createMediaStreamSource(new MediaStream([media]));
+            analyser = context.createAnalyser();
+            analyser.fftSize = samples.length;
+            source.connect(analyser);
+          } catch {
+            cleanup();
+          }
+        }
+      }
+      if (!media || media.readyState !== 'live' || track?.isMuted || pub?.isMuted) {
+        cleanup();
+        input = undefined;
+        return update(0, 'voice.micTest.noTrack');
+      }
+      if (!analyser || context?.state !== 'running') return update(0, 'voice.micTest.noMeter');
+      let sum = 0;
+      if (media.enabled && !media.muted) {
+        analyser.getFloatTimeDomainData(samples);
+        for (const sample of samples) sum += sample * sample;
+      }
+      const db = 10 * Math.log10(sum / samples.length || 1e-12);
+      const level = Math.round(Math.max(0, Math.min(100, (db + 60) * (100 / 60))));
+      if (level > 0) last = performance.now();
+      update(level, performance.now() - last >= 3000 ? 'voice.micTest.noInput' : 'voice.micTest.speak');
+    };
+    read();
+    const timer = window.setInterval(read, 100);
+    return () => { clearInterval(timer); cleanup(); };
+  }, [room, blocked, background]);
+
+  const label = t('voice.micTest.live');
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-[15px] font-medium">{label}</span>
+      <LevelRuler level={blocked || background ? 0 : reading.level} label={label} />
+      <p role="status" className="text-[13px] text-muted">{t(blocked ?? reading.hint, { key: pushKey ? keyLabel(pushKey) : '' })}</p>
     </div>
   );
 }

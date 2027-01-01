@@ -3,6 +3,7 @@
 import json
 import re
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
@@ -217,6 +218,7 @@ class ChannelOrderIn(BaseModel):
 
 class ChannelMuteIn(BaseModel):
     muted: bool
+    minutes: Literal[15, 60, 480, 1440, 4320] | None = None
 
 
 MAX_COUNT = 99
@@ -492,8 +494,31 @@ def channel_or_404(channel_id: str, user: dict | None = None) -> dict:
     return rows[0]
 
 
-def muted_channels(user_id: str) -> list[str]:
-    return [r["channel_id"] for r in query("SELECT channel_id FROM channel_mutes WHERE user_id = ?", (user_id,))]
+def channel_mutes(user_id: str) -> dict:
+    # A restart or a late cleanup never extends a mute. Existing permanent rows have no deadline.
+    now = now_ms()
+    rows = query("SELECT channel_id, until_ms FROM channel_mutes WHERE user_id = ? AND (until_ms IS NULL OR until_ms > ?)",
+                 (user_id, now))
+    return {"mutedChannels": [r["channel_id"] for r in rows], "muteTime": now,
+            "mutedUntil": {r["channel_id"]: r["until_ms"] for r in rows if r["until_ms"] is not None}}
+
+
+async def announce_mutes(user_id: str) -> dict:
+    state = channel_mutes(user_id)
+    # Socket.IO's first argument remains a plain array for older desktop builds.
+    await sio.emit("channels:muted", (state["mutedChannels"], {"mutedUntil": state["mutedUntil"], "muteTime": state["muteTime"]}),
+                   to=user_room(user_id))
+    return state
+
+
+async def expire_mutes() -> None:
+    # Share the existing status sweep. Clients also check deadlines locally, including offline.
+    now = now_ms()
+    due = query("SELECT DISTINCT user_id FROM channel_mutes WHERE until_ms <= ?", (now,))
+    if due:
+        execute("DELETE FROM channel_mutes WHERE until_ms <= ?", (now,))
+        for row in due:
+            await announce_mutes(row["user_id"])
 
 
 @router.post("/api/channels")
@@ -548,16 +573,17 @@ async def reorder_channels(body: ChannelOrderIn, user: dict = Depends(current_us
 
 
 @router.put("/api/channels/{channel_id}/mute")
-async def mute_channel(channel_id: str, body: ChannelMuteIn, user: dict = Depends(current_user)):
+async def mute_channel(channel_id: str, body: ChannelMuteIn, user: dict = Depends(current_user), details: bool = False):
     channel_or_404(channel_id, user)
     if body.muted:
-        execute("INSERT OR IGNORE INTO channel_mutes (user_id, channel_id) VALUES (?, ?)", (user["id"], channel_id))
+        until = now_ms() + body.minutes * 60_000 if body.minutes else None
+        execute("""INSERT INTO channel_mutes (user_id, channel_id, until_ms) VALUES (?, ?, ?)
+                   ON CONFLICT(user_id, channel_id) DO UPDATE SET until_ms = excluded.until_ms""",
+                (user["id"], channel_id, until))
     else:
         execute("DELETE FROM channel_mutes WHERE user_id = ? AND channel_id = ?", (user["id"], channel_id))
-    muted = muted_channels(user["id"])
-    # Their other devices follow.
-    await sio.emit("channels:muted", muted, to=user_room(user["id"]))
-    return muted
+    state = await announce_mutes(user["id"])
+    return state if details else state["mutedChannels"]
 
 
 def purge_channel(channel_id: str) -> None:

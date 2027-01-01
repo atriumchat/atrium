@@ -1,4 +1,5 @@
 import { Room, RoomEvent, Track, type RemoteTrackPublication } from 'livekit-client';
+import { isCallBackground, setUnpainted, watchCallBackground } from './background';
 
 /**
  * Other people's video stops while this window isn't on screen: behind a full-screen game, minimised or in the tray.
@@ -22,28 +23,27 @@ export function pauseVideoOffscreen(room: Room) {
   const paused = new Set<RemoteTrackPublication>();
   let frame = 0;
   let missed = 0;
-  let offscreen = false;
 
-  const resume = (publication: RemoteTrackPublication) => {
-    paused.delete(publication);
-    if (!publication.isDesired) return;
-    publication.setEnabled(true);
-    // An explicit "enabled" outranks LiveKit's own rule (no video for tiles that aren't shown) for good. There is no
-    // public way to take it back, so the choice is dropped here and the publication asked to report again.
-    Reflect.deleteProperty(publication, 'requestedDisabled');
-    publication.emitTrackUpdate();
+  // LiveKit retains the explicit pause on the publication even if the track is detached.
+  // Hand control back to adaptive streaming without first requesting an invisible track.
+  const releasePause = (publication: RemoteTrackPublication, detached = false) => {
+    if (!paused.delete(publication)) return;
+    const adaptive = 'requestedDisabled' in publication && Reflect.deleteProperty(publication, 'requestedDisabled');
+    if (detached || !publication.isDesired) return;
+    if (adaptive) publication.emitTrackUpdate();
+    else publication.setEnabled(true);
   };
 
   const sync = () => {
     for (const participant of room.remoteParticipants.values()) {
       for (const publication of participant.trackPublications.values()) {
         if (publication.kind !== Track.Kind.Video || !publication.isSubscribed) continue;
-        const pause = offscreen && !inOwnWindow(publication);
+        const pause = isCallBackground() && !inOwnWindow(publication);
         if (pause && !paused.has(publication)) {
           paused.add(publication);
           publication.setEnabled(false);
         } else if (!pause && paused.has(publication)) {
-          resume(publication);
+          releasePause(publication);
         }
       }
     }
@@ -52,32 +52,32 @@ export function pauseVideoOffscreen(room: Room) {
   const painted = () => {
     frame = 0;
     missed = 0;
-    if (!offscreen) return;
-    offscreen = false;
-    sync();
+    setUnpainted(false);
   };
 
+  const unwatch = watchCallBackground(sync);
+  if (isCallBackground()) sync();
   const timer = setInterval(() => {
     if (frame) {
       missed++;
-      if (missed >= MISSED) {
-        offscreen = true;
-        // Every time, not only at the start: a stream's own window may have been closed since.
-        sync();
-      }
+      if (missed >= MISSED) setUnpainted(true);
     } else {
       frame = requestAnimationFrame(painted);
     }
+    // A detached stream window may have opened or closed since the last check.
+    if (isCallBackground()) sync();
   }, CHECK_MS);
 
-  const forget = (_track: unknown, publication: RemoteTrackPublication) => paused.delete(publication);
+  const forget = (_track: unknown, publication: RemoteTrackPublication) => releasePause(publication, true);
   room
     .on(RoomEvent.TrackSubscribed, sync)
     .on(RoomEvent.TrackUnsubscribed, forget)
     .once(RoomEvent.Disconnected, () => {
+      unwatch();
+      setUnpainted(false);
       clearInterval(timer);
       cancelAnimationFrame(frame);
       room.off(RoomEvent.TrackSubscribed, sync).off(RoomEvent.TrackUnsubscribed, forget);
-      paused.clear();
+      for (const publication of paused) releasePause(publication, true);
     });
 }

@@ -9,7 +9,7 @@ import { showError, useStore } from '../store';
 import { t as tr, useT } from '../i18n';
 import { Text } from '../text';
 import { colors } from '../theme';
-import { DownloadIcon, XIcon } from '../icons';
+import { ShareIcon, XIcon } from '../icons';
 import { fileSize } from '../format';
 import type { Attachment } from '../protocol';
 import { isGifId, loadChatGif, type Gif } from '../../../web/src/chat/giphy';
@@ -91,13 +91,13 @@ function FileCard({ file }: { file: Attachment }) {
   const { t } = useT();
   const ext = (file.name ?? '').split('.').pop()?.slice(0, 4).toUpperCase() || t('chat.attach.fileExt');
   return (
-    <Pressable accessibilityRole="button" onPress={() => void shareAttachment(file.url, file.name).catch(showError)} style={({ pressed }) => ({ width: '100%', maxWidth: 420, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 28, paddingVertical: 8, paddingLeft: 8, paddingRight: 16, backgroundColor: pressed ? colors.tertiary : colors.graphite })}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${t('m.shareFile', { name: file.name || ext })}, ${fileSize(file.size)}`} onPress={() => void shareAttachment(file.url, file.name).catch(showError)} style={({ pressed }) => ({ width: '100%', maxWidth: 420, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 28, paddingVertical: 8, paddingLeft: 8, paddingRight: 16, backgroundColor: pressed ? colors.tertiary : colors.graphite })}>
       <View style={{ width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: '#fff' }}><Text style={{ fontSize: 11, fontWeight: '600', color: '#000' }}>{ext}</Text></View>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text numberOfLines={1} style={{ fontSize: 15 }}>{file.name}</Text>
         <Text style={{ fontSize: 13, color: colors.muted }}>{fileSize(file.size)}</Text>
       </View>
-      <DownloadIcon size={18} color={colors.muted} />
+      <ShareIcon size={18} color={colors.muted} />
     </Pressable>
   );
 }

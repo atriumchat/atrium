@@ -11,7 +11,7 @@ import { RolesSettings } from './RolesSettings';
 import { AtriumMark } from '../ui/Logo';
 import { windowRef } from '../ui/Dialog';
 import { Row, Rows, Secondary } from '../ui/settings';
-import { LogoutIcon, MicIcon, RefreshIcon, ShieldIcon, UserIcon, XIcon } from '../ui/icons';
+import { AppIcon, LogoutIcon, MicIcon, ShieldIcon, UserIcon, XIcon } from '../ui/icons';
 
 export type SettingsPage = 'account' | 'voice' | 'server' | 'roles' | 'app';
 
@@ -30,7 +30,7 @@ export function useSettingsPages() {
   // The server's icon and name: the admin's alone, the server refuses anyone else.
   if (isAdmin) pages.push({ id: 'server', group: 'server', label: t('settings.page.server'), icon: <AtriumMark size={18} filled />, content: <ServerSettings /> });
   if (manageRoles) pages.push({ id: 'roles', group: 'server', label: t('settings.page.roles'), icon: <ShieldIcon size={18} />, content: <RolesSettings /> });
-  if (desktop?.update) pages.push({ id: 'app', group: 'personal', label: t('settings.page.app'), icon: <RefreshIcon size={18} />, content: <AppSettings /> });
+  if (desktop?.update) pages.push({ id: 'app', group: 'personal', label: t('settings.page.app'), icon: <AppIcon size={18} />, content: <AppSettings /> });
   return pages;
 }
 
@@ -67,10 +67,10 @@ export function SettingsDialog({ onClose, start = 'account' }: { onClose: () => 
     <Modal.Backdrop ref={windowRef} isOpen onOpenChange={(o) => !o && onClose()}>
       <Modal.Container size="lg" placement="center">
         {/* The avatar's ring and anything else drawn in the overlay tone follows the window's tone here. */}
-        <Modal.Dialog aria-label={t('settings.title')} className="h-[min(720px,88vh)] max-w-[880px] overflow-hidden border border-edge p-0 [--overlay:var(--app-window)]">
+        <Modal.Dialog aria-label={t('settings.title')} className="h-[min(800px,90dvh)] max-w-[1010px] overflow-hidden border border-edge p-0 [--overlay:var(--app-window)]">
           <Modal.CloseTrigger aria-label={t('common.close')} className="z-10"><XIcon size={16} /></Modal.CloseTrigger>
           <div className="flex h-full max-md:flex-col">
-            <nav className="flex w-60 shrink-0 flex-col gap-0.5 border-r border-edge p-3 max-md:w-full max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:pr-12">
+            <nav className="flex w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-edge p-3 lg:w-[232px] max-md:w-[calc(100%-3rem)] max-md:flex-row max-md:overflow-x-auto max-md:border-r-0 max-md:border-b">
               <h2 className="px-3 pb-2 pt-2 text-[13px] font-medium text-muted max-md:hidden">{t('settings.title')}</h2>
               {groups.map(({ group, items }) => (
                 <Fragment key={group}>
@@ -99,7 +99,7 @@ export function SettingsDialog({ onClose, start = 'account' }: { onClose: () => 
                 {t('settings.logout')}
               </button>
             </nav>
-            <div key={open.id} className={`min-w-0 flex-1 overflow-y-auto px-10 pb-10 pt-8 max-md:min-h-0 max-md:px-4 max-md:pt-4 ${switched ? 'gx-page-in' : ''}`}>
+            <div key={open.id} className={`min-w-0 flex-1 overflow-y-auto px-6 pb-10 pt-8 lg:px-10 max-md:min-h-0 max-md:px-4 max-md:pt-4 ${switched ? 'gx-page-in' : ''}`}>
               <h2 className="text-[21px] font-medium leading-tight tracking-[-0.01em]">{open.label}</h2>
               {open.content}
             </div>

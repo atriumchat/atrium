@@ -13,12 +13,15 @@ import {
   PhoneIcon,
   PlusIcon,
   ScreenIcon,
+  ScreenShareIcon,
+  ScreenOffIcon,
   SearchIcon,
   SmileIcon,
   SpeakerIcon,
   UserPlusIcon,
   UsersIcon,
   VideoIcon,
+  VideoSlashIcon,
 } from '../ui/icons';
 
 /**
@@ -612,7 +615,7 @@ function CallStage({ room, mic, onMic, onLeave }: { room: Room; mic: boolean; on
           <CallButton on={!mic} onPress={onMic} icon={mic ? <MicIcon size={18} /> : <MicSlashIcon size={18} />} choose>
             Микрофон
           </CallButton>
-          <CallButton on={cam} onPress={() => setCam((v) => !v)} icon={<VideoIcon size={18} />} choose>
+          <CallButton on={cam} onPress={() => setCam((v) => !v)} icon={cam ? <VideoIcon size={18} /> : <VideoSlashIcon size={18} />} choose>
             Камера
           </CallButton>
           <CallButton
@@ -621,7 +624,7 @@ function CallStage({ room, mic, onMic, onLeave }: { room: Room; mic: boolean; on
               setScreen((v) => !v);
               setFocus(null);
             }}
-            icon={<ScreenIcon size={18} />}
+            icon={screen ? <ScreenOffIcon size={18} /> : <ScreenShareIcon size={18} />}
           >
             Экран
           </CallButton>
@@ -734,6 +737,7 @@ function CallButton({ on, onPress, icon, choose = false, children }: { on: boole
     <span className="flex h-11 items-stretch">
       <button
         aria-label={children}
+        aria-pressed={on}
         onClick={onPress}
         className={`flex items-center gap-2 whitespace-nowrap px-3.5 text-[15px] font-medium transition-colors @[600px]:px-4 ${fill} ${choose ? 'rounded-l-full' : 'rounded-full'}`}
       >

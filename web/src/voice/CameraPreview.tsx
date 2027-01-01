@@ -3,53 +3,62 @@ import { useT } from '../i18n';
 import { useStore } from '../store';
 import { Dialog } from '../ui/Dialog';
 import { field, Primary, Quiet } from '../ui/settings';
-import { getPreferredDevice, listDevices, setPreferredDevice } from './devices';
+import { Track } from 'livekit-client';
+import { deviceChoice, refreshDevices, setPreferredDevice, useDeviceInventory } from './devices';
+import { DeviceHint } from './VoiceDevices';
 import { toggleCamera } from './voice';
 
 /** The camera as the call would see it, before it goes on: the picture, the camera to use, and "Turn on camera". */
 export function CameraPreview({ onClose }: { onClose: () => void }) {
   const { t } = useT();
-  const inCall = useStore((s) => s.room !== null);
+  const room = useStore((s) => s.room);
   const cameraOn = useStore((s) => s.cameraOn);
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [deviceId, setDeviceId] = useState(() => getPreferredDevice('videoinput') ?? 'default');
+  const [initial] = useState({ room, cameraOn });
+  const inventory = useDeviceInventory();
+  const choice = deviceChoice(inventory, 'videoinput');
+  const deviceId = choice.current;
   const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
+  const capture = useRef<MediaStream | null>(null);
+  const pick = (id: string) => { void setPreferredDevice('videoinput', id); };
 
   useEffect(() => {
-    let stream: MediaStream | undefined;
+    if (initial.room !== room || initial.cameraOn !== cameraOn) onClose();
+  }, [room, cameraOn, initial, onClose]);
+
+  useEffect(() => {
+    if (initial.room !== room || initial.cameraOn !== cameraOn) return;
     let stopped = false;
+    const player = video.current;
+    let track: MediaStreamTrack | undefined;
     setFailed(false);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setFailed(true);
-      return;
-    }
-    const media = navigator.mediaDevices;
-    const refresh = async () => {
-      const list = await listDevices('videoinput', false);
-      if (!stopped) setDevices(list.filter((device) => device.deviceId && device.deviceId !== 'default'));
+    setReady(false);
+    const fail = () => { if (!stopped) { setFailed(true); setReady(false); } };
+    const open = async () => {
+      // A preview of an active camera borrows the published track. Closing the dialog must
+      // neither stop that track nor acquire a new one if the user turns the camera off.
+      if (cameraOn) {
+        track = room?.localParticipant.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack;
+      } else {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: deviceId === 'default' ? true : { deviceId: { exact: deviceId } } });
+        if (stopped) return stream.getTracks().forEach((item) => item.stop());
+        capture.current = stream;
+        track = stream.getVideoTracks()[0];
+      }
+      if (!track || track.readyState !== 'live') return fail();
+      if (player) player.srcObject = new MediaStream([track]);
+      track.addEventListener('ended', fail, { once: true });
     };
-    const fail = () => { if (!stopped) setFailed(true); };
-    media.addEventListener('devicechange', refresh);
-    media
-      .getUserMedia({ video: deviceId === 'default' ? true : { deviceId: { exact: deviceId } } })
-      .then((opened) => {
-        if (stopped) return opened.getTracks().forEach((track) => track.stop());
-        stream = opened;
-        if (video.current) video.current.srcObject = opened;
-        opened.getVideoTracks().forEach((track) => track.addEventListener('ended', fail, { once: true }));
-      })
-      .catch(fail)
-      .finally(() => { if (!stopped) void refresh(); });
+    void open().catch(fail).finally(() => { if (!stopped) void refreshDevices(); });
     return () => {
       stopped = true;
-      media.removeEventListener('devicechange', refresh);
-      stream?.getTracks().forEach((track) => {
-        track.removeEventListener('ended', fail);
-        track.stop();
-      });
+      track?.removeEventListener('ended', fail);
+      if (player) player.srcObject = null;
+      capture.current?.getTracks().forEach((item) => item.stop());
+      capture.current = null;
     };
-  }, [deviceId]);
+  }, [cameraOn, room, deviceId, initial]);
 
   return (
     <Dialog
@@ -58,10 +67,13 @@ export function CameraPreview({ onClose }: { onClose: () => void }) {
       footer={
         <>
           <Quiet onClick={onClose}>{t('common.cancel')}</Quiet>
-          {inCall && !cameraOn && (
+          {room && !cameraOn && (
             <Primary
               className="whitespace-nowrap"
+              isDisabled={!ready || choice.pending || failed}
               onPress={() => {
+                if (useStore.getState().room !== room || !capture.current?.getVideoTracks().some((track) => track.readyState === 'live')) return;
+                capture.current.getTracks().forEach((track) => track.stop());
                 onClose();
                 void toggleCamera();
               }}
@@ -74,31 +86,20 @@ export function CameraPreview({ onClose }: { onClose: () => void }) {
     >
       <div className="flex flex-col gap-4">
         <div className="relative aspect-video overflow-hidden rounded-row bg-black">
-          <video ref={video} autoPlay muted playsInline className="h-full w-full -scale-x-100 object-cover" />
+          <video ref={video} autoPlay muted playsInline onPlaying={() => setReady(true)} className="h-full w-full -scale-x-100 object-cover" />
           {failed && (
-            <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-[14px] text-muted">{t('voice.err.camera')}</p>
+            <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-[14px] text-muted">{t(choice.missing ? 'voice.devices.unavailable' : 'voice.err.camera')}</p>
           )}
         </div>
-        {(devices.length > 0 || deviceId !== 'default') && (
-          <select
-            aria-label={t('voice.camera.choose')}
-            value={deviceId}
-            onChange={(event) => {
-              const next = event.target.value;
-              void setPreferredDevice('videoinput', next).then((ok) => { if (ok) setDeviceId(next); });
-            }}
-            className={field}
-          >
-            <option value="default">{t('voice.devices.system')}</option>
-            {deviceId !== 'default' && !devices.some((device) => device.deviceId === deviceId) && (
-              <option value={deviceId} disabled>{t('voice.devices.unavailable')}</option>
-            )}
-            {devices.map((device) => (
-              <option key={device.deviceId} value={device.deviceId}>
-                {device.label || t('settings.device.unnamed')}
-              </option>
-            ))}
-          </select>
+        {!cameraOn && (
+          <div>
+            <select aria-label={t('voice.camera.choose')} value={deviceId} disabled={choice.pending}
+              onChange={(event) => pick(event.target.value)} className={field}>
+              {!choice.options.some((option) => option.id === deviceId) && <option value={deviceId} disabled>{choice.label}</option>}
+              {choice.options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+            </select>
+            <DeviceHint device={choice} onChange={pick} />
+          </div>
         )}
       </div>
     </Dialog>

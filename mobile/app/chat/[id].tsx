@@ -11,7 +11,7 @@ import { colors, fonts } from '../../src/theme';
 import { Avatar, DmAvatar } from '../../src/components/Avatar';
 import { RoundButton } from '../../src/components/ui';
 import { EmptyState } from '../../src/components/LineArt';
-import { DotsIcon, HashIcon, PhoneIcon, VideoIcon } from '../../src/icons';
+import { HashIcon, PhoneIcon, UserPlusIcon, UsersIcon, VideoIcon } from '../../src/icons';
 import { dayDivider, sameDay, voiceMembers } from '../../src/format';
 import { openGroupInfo, openGroupPicker, openProfile } from '../../src/nav';
 import { ChannelHeader, HeaderIcon } from '../../src/chat/Header';
@@ -114,7 +114,7 @@ export default function Chat() {
   );
 }
 
-/** Header of a DM or group: who it is, call buttons, and a menu to add people (and rename or leave a group). */
+/** In a DM the last button creates a group. In a group it opens the members and group settings. */
 function DmHeader({ dm, title }: { dm: Dm; title: string }) {
   const { t } = useT();
   const peer = useStore((s) => s.users[dm.userId ?? '']);
@@ -122,8 +122,8 @@ function DmHeader({ dm, title }: { dm: Dm; title: string }) {
   const inThisCall = useVoice((s) => s.channelId === dm.id);
   const live = useStore((s) => !!s.calls[dm.id]);
   const group = dm.kind === 'group';
-  // A group's things live on its card; a 1:1 DM has one: make it a group.
-  const more = () => (group ? openGroupInfo(dm.id) : openGroupPicker(dm.id));
+  const GroupIcon = group ? UsersIcon : UserPlusIcon;
+  const openGroup = () => (group ? openGroupInfo(dm.id) : openGroupPicker(dm.id));
   return (
     <ChannelHeader
       leading={dm.userId && !group ? <Pressable accessibilityRole="button" onPress={() => openProfile(dm.userId!)}><Avatar user={peer} size={36} online={online} ringBg={colors.graphite} /></Pressable> : <DmAvatar dm={dm} size={36} ringBg={colors.graphite} />}
@@ -138,7 +138,7 @@ function DmHeader({ dm, title }: { dm: Dm; title: string }) {
               <RoundButton tone="ghost" label={t('voice.call.video')} onPress={() => void joinVoice(dm.id, { video: true })}>{(c) => <VideoIcon size={20} color={c} />}</RoundButton>
             </>
           ) : null}
-          <RoundButton tone="ghost" label={group ? t('m.groupInfo') : t('chat.createGroup')} onPress={more}>{(c) => <DotsIcon size={20} color={c} />}</RoundButton>
+          <RoundButton tone="ghost" label={group ? t('m.groupInfo') : t('chat.createGroup')} onPress={openGroup}>{(c) => <GroupIcon size={20} color={c} />}</RoundButton>
         </>
       }
     />

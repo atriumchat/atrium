@@ -9,11 +9,16 @@
 <script type="module">
 import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Room, RoomEvent, Track } from 'livekit-client';
+import { getUserVolume, setUserVolume } from '/src/voice/devices.ts';
+import { joinVoice } from '/src/voice/voice.ts';
+import { requestRoomSwitch } from '/src/voice/roomSwitch.ts';
 import { api } from '/src/api.ts';
 import { applyTokens } from '/src/applyTokens.ts';
 import { t, setLang } from '/src/i18n/index.ts';
 import { Shell } from '/src/shell/Shell.tsx';
 import { initStore, openDm, resetStore, selectChannel, useStore } from '/src/store/index.ts';
+import '@fontsource-variable/onest';
 import '/src/index.css';
 
 applyTokens();
@@ -49,6 +54,7 @@ run.onclick = async () => {
   document.body.dataset.result = 'running';
   setLang('ru');
   const root = createRoot(fixture);
+  let room;
   try {
     api.markRead = async () => ({ ok: true });
     api.myInvite = async () => ({ code: 'FIXTURE', invited: [], limit: null });
@@ -110,12 +116,163 @@ run.onclick = async () => {
     await wait(300);
     const view = reopened.closest('.overflow-y-auto');
     check(view && view.scrollHeight - view.scrollTop - view.clientHeight < 5, 'cached conversation reopens at the newest message');
+
+    const composer = fixture.querySelector('[data-composer]');
+    const actions = composer.parentElement;
+    const picker = actions.querySelector('[data-expression-trigger]');
+    check(picker && actions.querySelectorAll('button').length === 3 && actions.scrollWidth <= actions.clientWidth,
+      'composer fits attachment, one expression picker and send');
+    picker.click();
+    const panel = await until(() => document.getElementById(picker.getAttribute('aria-controls')), 'expression picker opens');
+    const tabs = [...panel.querySelectorAll('[role="tab"]')];
+    check(tabs.map(tab => tab.textContent).join('|') === ['emoji', 'gif', 'sticker'].map(key => t('chat.expression.' + key)).join('|')
+      && tabs[0].getAttribute('aria-selected') === 'true', 'emoji opens first and GIFs and stickers stay reachable');
+    const emoji = await until(() => panel.querySelector('[data-emoji]'), 'emoji grid');
+    emoji.click();
+    await until(() => composer.value === emoji.dataset.emoji && picker.getAttribute('aria-expanded') === 'false', 'pick inserts an emoji into the draft');
+    await wait(250);
+
+    // The SDK's simulated room has no server, microphone, system audio or display capture.
+    const here = { id: 'here', name: 'Команда', kind: 'voice', position: 1 };
+    const away = { id: 'away', name: 'Лобби', kind: 'voice', position: 2 };
+    room = new Room();
+    await room.simulateParticipants({
+      publish: { audio: false, video: false, useRealTracks: false },
+      participants: { count: 2, audio: false, video: false },
+    });
+    const media = Object.assign(new EventTarget(), { readyState: 'live', enabled: true });
+    const audio = { isMuted: false, track: { mediaStreamTrack: media } };
+    const screen = { track: { mediaStreamTrack: { label: 'Test game' } } };
+    const publication = room.localParticipant.getTrackPublication.bind(room.localParticipant);
+    room.localParticipant.getTrackPublication = (source) =>
+      source === Track.Source.ScreenShareAudio ? audio : source === Track.Source.ScreenShare ? screen : publication(source);
+    set({ channels: [channel, here, away], room, voiceChannelId: here.id, voiceStatus: 'connected', screenSharing: true,
+      voiceState: [{ channelId: here.id, kind: 'channel', userId: me.id }], joinedAt: Date.now() });
+    selectChannel(here.id);
+    const dock = await until(() => fixture.querySelector('[data-call-dock]'), 'call controls');
+    await wait(350);
+    const button = (key) => dock.querySelector('button[aria-label="' + t(key) + '"]');
+    check(dock.scrollWidth === dock.clientWidth && !!button('voice.leave') && !!button('voice.screen.stop') &&
+      (button('voice.mic.unmute') || button('voice.mic.mute')) && !!button('voice.deafen.on'), 'direct mic, audio, stop screen and hangup fit');
+    const downloads = fixture.querySelectorAll('[aria-label="' + t('settings.downloads.button') + '"]');
+    if (window.atriumDesktop) {
+      const label = t('settings.banner.ready', { version: '2.0' });
+      const update = fixture.querySelector('.desktop-titlebar-end [aria-label="' + label + '"]');
+      check(!downloads.length && update && fixture.querySelector('.desktop-titlebar-end [aria-label="' + t('people.inbox.title') + '"]'),
+        'desktop has one update action next to notifications, no installer');
+      update.click();
+      const restart = await until(() => [...document.querySelectorAll('[role="dialog"] button')].find(
+        b => b.textContent === t('settings.banner.restart')), 'update confirmation');
+      check(window.installs === 0, 'opening the update menu does not restart a call');
+      restart.click();
+      await until(() => window.installs === 1 && !restart.isConnected, 'explicit restart');
+    } else if (innerWidth >= 768) {
+      check(downloads.length === 1 && downloads[0].closest('[data-call-header]'), 'browser installer is in the call header only');
+    } else {
+      check(!downloads.length, 'phone keeps the call header free of installer actions');
+    }
+    if (innerWidth >= 768) {
+      const { voiceState, muted, deafened } = useStore.getState();
+      const volume = getUserVolume(peer.id);
+      const participant = (flags) => set({ voiceState: [...voiceState, { channelId: here.id, kind: 'channel', userId: peer.id, ...flags }] });
+      const row = () => fixture.querySelector('button[aria-label="' + t('shell.sidebar.volume', { name: peer.name }) + '"]');
+      const status = () => row()?.getAttribute('aria-description');
+      try {
+        const ownStatus = () => fixture.querySelector('nav [aria-label="' + t('shell.me.profile') + '"]')?.getAttribute('aria-description');
+        set({ muted: true });
+        await until(() => ownStatus() === t('shell.audio.muted'), 'own mic status changes before the server echo');
+        set({ deafened: true });
+        await until(() => ownStatus() === t('voice.micTest.deafened'), 'own audio status changes before the server echo');
+        set({ muted, deafened });
+        await until(() => ownStatus() === null, 'own audio restored immediately');
+        participant({ muted: true });
+        await until(() => status() === t('shell.audio.muted'), 'peer microphone muted');
+        setUserVolume(peer.id, 0);
+        await until(() => status()?.includes(t('voice.status.mutedHere')), 'local mute reflected immediately');
+        check(status().includes(t('shell.audio.muted')), 'local mute preserves the peer microphone status');
+        participant({ muted: true, deafened: true });
+        await until(() => status()?.includes(t('voice.micTest.deafened')), 'peer deafened');
+        check(!status().includes(t('shell.audio.muted')) && status().includes(t('voice.status.mutedHere')),
+          'deafen supersedes peer mic mute and keeps the local mute');
+        participant({});
+        await until(() => status() === t('voice.status.mutedHere'), 'only local mute remains');
+        setUserVolume(peer.id, volume);
+        await until(() => row() && status() === null, 'unmuting clears the last status');
+      } finally {
+        setUserVolume(peer.id, volume);
+        set({ voiceState, muted, deafened });
+      }
+    }
+    const isRound = (element) => {
+      const style = getComputedStyle(element);
+      return element.offsetWidth === element.offsetHeight &&
+        [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius]
+          .every(radius => radius.endsWith('%') ? parseFloat(radius) >= 50 : parseFloat(radius) >= element.offsetHeight / 2);
+    };
+    const controls = [...dock.querySelectorAll('button.call-control')];
+    check(controls.length >= 5 && controls.every(isRound), 'Atrium keeps round call controls including hangup');
+    if (innerWidth >= 1200) {
+      check(button('shell.call.pickMic') && button('shell.call.pickOutput'), 'separate input and output menus are directly available');
+    }
+    if (innerWidth < 400) {
+      button('voice.controls.more').click();
+      const deviceOption = () => document.querySelector('[data-device="audioinput"]');
+      (await until(deviceOption, 'more menu microphone')).click();
+      const panel = await until(() => document.querySelector('[data-device-panel="audioinput"]'), 'input device panel');
+      check(!deviceOption() && !document.querySelector('[data-device="audiooutput"]') && !!panel.closest('[role="dialog"]'), 'a single panel replaces More at compact widths');
+      const back = document.querySelector('[data-back]');
+      back.click();
+      await until(deviceOption, 'back to More');
+      check(!document.querySelector('[data-device-panel]') && deviceOption() === document.activeElement, 'back returns focus to the microphone');
+      deviceOption().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await until(() => !deviceOption(), 'close more menu');
+    }
+    const sharing = () => [...fixture.querySelectorAll('[data-share-status]')].find((item) => item.offsetWidth && !item.closest('[inert]'));
+    check(sharing()?.textContent.includes('Test game') && sharing().textContent.includes(t('shell.share.audioOn')), 'current source and share audio visible');
+    audio.isMuted = true;
+    room.emit(RoomEvent.TrackMuted, audio, room.localParticipant);
+    await until(() => sharing()?.textContent.includes(t('shell.share.audioOff')), 'muted audio status');
+    media.readyState = 'ended';
+    media.dispatchEvent(new Event('ended'));
+    await until(() => sharing()?.textContent.includes(t('shell.share.noAudio')), 'ended audio track status');
+
+    const prompt = () => document.querySelector('dialog[data-room-switch][open]');
+    await joinVoice(here.id);
+    check(!prompt(), 'opening the current room never asks to switch');
+    const changing = joinVoice(away.id);
+    const modal = await until(prompt, 'confirm changing rooms before leaving a stream');
+    check(modal.textContent.includes(away.name) && useStore.getState().selectedChannelId === here.id, 'switch waits before navigation');
+    modal.dispatchEvent(new Event('cancel', { cancelable: true }));
+    await changing;
+    check(useStore.getState().room === room && useStore.getState().screenSharing && useStore.getState().selectedChannelId === here.id,
+      'cancel keeps the call, stream and navigation intact');
+    const allowed = requestRoomSwitch(room, away.id);
+    (await until(prompt, 'switch confirmation')).querySelector('button:last-child').click();
+    check(await allowed, 'explicit switch confirmation resumes the requested join');
+
+    const incoming = { dmId: dm.id, callId: 'invitation', ringing: [me.id], participants: [{ userId: peer.id }], startedAt: Date.now() };
+    set({ calls: { [dm.id]: incoming } });
+    const answer = () => document.querySelector('button[aria-label="' + t('voice.call.answer') + '"]');
+    (await until(answer, 'incoming during share')).click();
+    const switchCall = await until(prompt, 'confirm answering during share');
+    check(document.querySelectorAll('dialog[open]').length === 1 && !answer(), 'only one dialog while answering during share');
+    switchCall.querySelector('button').click();
+    (await until(answer, 'cancel restores incoming call')).click();
+    await until(prompt, 'second answer attempt');
+    set({ calls: { [dm.id]: { ...incoming, ringing: [] } } });
+    await until(() => !document.querySelector('dialog[open]'), 'expired invitation cancels the switch');
+    check(useStore.getState().room === room && useStore.getState().selectedChannelId === here.id, 'missed calls cannot start a stale switch');
+    const leaving = requestRoomSwitch(room, away.id);
+    await until(prompt, 'pending switch');
+    set({ room: null, voiceStatus: 'idle', voiceChannelId: null, screenSharing: false });
+    check(!await leaving, 'leaving the call cancels its pending prompt');
     document.body.dataset.result = 'pass';
   } catch (error) {
     output.textContent += 'FAIL ' + error.stack;
     document.body.dataset.result = 'fail';
   } finally {
     root.unmount();
+    if (room) await room.disconnect();
     resetStore();
     Object.assign(api, saved);
     setLang(oldLang);

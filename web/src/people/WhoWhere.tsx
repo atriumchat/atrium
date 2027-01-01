@@ -3,7 +3,7 @@ import { joinVoice, lastRoomId } from '../voice/voice';
 import type { Channel } from '../types';
 import { useT } from '../i18n';
 import { Avatar } from '../ui/Avatar';
-import { ChevronRightIcon, HeadphonesIcon, SpeakerIcon } from '../ui/icons';
+import { ChevronRightIcon, SpeakerIcon, SpeakerLockIcon } from '../ui/icons';
 import { CallDuration } from '../voice/CallDuration';
 
 /** Which server room someone is sitting in, and whether it's yours — for the line under their name. */
@@ -46,10 +46,11 @@ export function RoomCards({ grid = false }: { grid?: boolean }) {
       <div style={{ paddingInline: CARD_GUTTER }}>
         <button
           onClick={() => (isMobile ? selectChannel(last.id) : joinVoice(last.id))}
+          aria-description={last.private ? t('shell.private') : undefined}
           aria-label={t('people.who.joinRoom', { name: last.name })}
           className="flex h-[52px] w-full items-center gap-3 rounded-panel bg-default px-4 text-left transition-[background-color,transform] active:scale-[0.98] active:bg-[#28282d]"
         >
-          <HeadphonesIcon size={20} className="shrink-0 text-muted" />
+          {last.private ? <SpeakerLockIcon size={20} className="shrink-0 text-muted" /> : <SpeakerIcon size={20} className="shrink-0 text-muted" />}
           <span className="min-w-0 flex-1 truncate text-[16px] text-muted">{t('people.who.nobodyInVoice')}</span>
           <span className="max-w-[45%] truncate text-[16px] font-medium">{last.name}</span>
           <ChevronRightIcon size={18} className="shrink-0 text-faint" />
@@ -84,13 +85,14 @@ function RoomCard({ room, people, mine, single, onPress }: { room: Channel; peop
   return (
     <button
       onClick={onPress}
+      aria-description={room.private ? t('shell.private') : undefined}
       aria-label={`${room.name}: ${names.join(', ')}`}
       className={`flex min-h-24 shrink-0 snap-start items-center gap-3 rounded-panel bg-default p-3.5 text-left transition-[background-color,transform] hover:bg-[#28282d] active:scale-[0.98] active:bg-[#28282d] ${single ? 'w-full' : 'w-[min(280px,72vw)]'}`}
     >
       <span className="flex min-w-0 flex-1 flex-col gap-1.5">
         <span className="line-clamp-2 text-[16px] font-semibold leading-[21px]">{shown}</span>
         <span className={`flex items-center gap-1.5 text-[14px] font-medium ${mine ? 'text-here' : 'text-others'}`}>
-          <SpeakerIcon size={15} className="shrink-0" />
+          {room.private ? <SpeakerLockIcon size={16} className="shrink-0" /> : <SpeakerIcon size={16} className="shrink-0" />}
           <span className="truncate">{room.name}</span>
           {mine && (
             <span className="shrink-0 tabular-nums">

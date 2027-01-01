@@ -43,14 +43,14 @@ export function untilText(until: number) {
  * left edge (`anchor`). Photo, your line of status in a bubble, and the two things you come here for:
  * editing the profile and the status, with "do not disturb" and "invisible" for a while or for good.
  */
-export function MeCard({ anchor, children, className, placement = 'top start' }: { anchor?: RefObject<HTMLElement | null>; children: ReactNode; className?: string; placement?: 'top start' | 'right' }) {
+export function MeCard({ anchor, description, children, className, placement = 'top start' }: { description?: string; anchor?: RefObject<HTMLElement | null>; children: ReactNode; className?: string; placement?: 'top start' | 'right' }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState(false);
   return (
     <>
       <Popover isOpen={open} onOpenChange={setOpen}>
-        <Popover.Trigger aria-label={t('shell.me.profile')} className={className}>
+        <Popover.Trigger aria-label={t('shell.me.profile')} aria-description={description} className={className}>
           {children}
         </Popover.Trigger>
         <Popover.Content triggerRef={anchor} placement={placement} offset={8} className="w-[300px] overflow-hidden p-0">

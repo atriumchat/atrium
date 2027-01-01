@@ -6,6 +6,7 @@ import type { Friend, User } from '../types';
 import { Avatar } from '../ui/Avatar';
 import { InboxButton } from './Inbox';
 import { desktop } from '../desktop';
+import { DownloadAppButton } from '../shell/Downloads';
 import { BackButton } from '../shell/ChannelHeader';
 import { EmptyState, type ArtName } from '../ui/Illustrations';
 import { FriendButton, UserProfile } from './UserProfile';
@@ -82,6 +83,7 @@ export function FriendsView() {
               <span className="@max-[34rem]:hidden">{t('people.friends.add')}</span>
             </button>
             {/* In the desktop app the bell is in the window's title row (TitleBar). */}
+            <DownloadAppButton />
             {!desktop && <InboxButton inHeader />}
           </div>
           <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">

@@ -2,14 +2,17 @@ import { useState, type ReactNode } from 'react';
 import { Button, Label, ListBox, Select } from '@heroui/react';
 import {
   AdjustmentsHorizontalIcon, ArrowLeftIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon,
-  HashtagIcon, LinkIcon, MagnifyingGlassIcon, PaperClipIcon, UserIcon, XMarkIcon,
+  ChatBubbleLeftRightIcon, LinkIcon, MagnifyingGlassIcon, UserIcon, XMarkIcon,
 } from '@heroicons/react/24/solid';
 import { useT } from '../i18n';
 import { Dialog } from '../ui/Dialog';
+import { PaperclipIcon, BubbleIcon, HashIcon, HashLockIcon, SpeakerIcon, SpeakerLockIcon, UsersIcon } from '../ui/icons';
+import type { Channel, Dm } from '../types';
 
 export const emptySearchFilters = { author: '', conversation: '', file: false, link: false };
 type SearchFilters = typeof emptySearchFilters;
 type Choice = { id: string; label: string };
+type ConversationChoice = Choice & { kind: Channel['kind'] | Dm['kind']; restricted?: boolean };
 type FilterPage = 'author' | 'conversation' | 'content';
 type ContentFilter = 'file' | 'link';
 
@@ -24,7 +27,7 @@ export function SearchFilterMenu({ id, words, canSearch, filters, authors, conve
   canSearch: boolean;
   filters: SearchFilters;
   authors: Choice[];
-  conversations: Choice[];
+  conversations: ConversationChoice[];
   onChange: (filters: SearchFilters) => void;
   onSubmit: (filters: SearchFilters) => void;
   focusField: () => void;
@@ -44,11 +47,14 @@ export function SearchFilterMenu({ id, words, canSearch, filters, authors, conve
     conversation: [{ id: '', label: t('chat.search.conversation') }, ...conversations],
   };
   const authorLabel = authors.find(({ id }) => id === filters.author)?.label;
-  const conversationLabel = conversations.find(({ id }) => id === filters.conversation)?.label;
+  const conversation = conversations.find(({ id }) => id === filters.conversation);
+  const conversationIcon = conversation?.kind === 'text' ? (conversation.restricted ? <HashLockIcon /> : <HashIcon />)
+    : conversation?.kind === 'voice' ? (conversation.restricted ? <SpeakerLockIcon /> : <SpeakerIcon />)
+    : conversation?.kind === 'group' ? <UsersIcon /> : conversation?.kind === 'dm' ? <BubbleIcon /> : <ChatBubbleLeftRightIcon />;
   const active: { key: keyof SearchFilters; text: string; icon: ReactNode }[] = [];
   if (filters.author) active.push({ key: 'author', text: authorLabel ?? names.author, icon: <UserIcon /> });
-  if (filters.conversation) active.push({ key: 'conversation', text: conversationLabel ?? names.conversation, icon: <HashtagIcon /> });
-  if (filters.file) active.push({ key: 'file', text: t('chat.search.file'), icon: <PaperClipIcon /> });
+  if (filters.conversation) active.push({ key: 'conversation', text: conversation?.label ?? names.conversation, icon: conversationIcon });
+  if (filters.file) active.push({ key: 'file', text: t('chat.search.file'), icon: <PaperclipIcon /> });
   if (filters.link) active.push({ key: 'link', text: t('chat.search.link'), icon: <LinkIcon /> });
 
   function choosePage(next: FilterPage | null) {
@@ -64,8 +70,8 @@ export function SearchFilterMenu({ id, words, canSearch, filters, authors, conve
 
   const filterMenu = [
     { id: 'author', icon: <UserIcon />, value: authorLabel },
-    { id: 'conversation', icon: <HashtagIcon />, value: conversationLabel },
-    { id: 'content', icon: <PaperClipIcon />, value: contentKeys.filter((key) => filters[key]).map((key) => t(`chat.search.${key}`)).join(' · ') },
+    { id: 'conversation', icon: conversationIcon, value: conversation?.label },
+    { id: 'content', icon: filters.link && !filters.file ? <LinkIcon /> : <PaperclipIcon />, value: contentKeys.filter((key) => filters[key]).map((key) => t(`chat.search.${key}`)).join(' · ') },
   ] as const;
 
   return (
@@ -186,7 +192,7 @@ function ContentChoices({ filters, onChange }: { filters: SearchFilters; onChang
     >
       {contentKeys.map((key) => (
         <ListBox.Item key={key} id={key} textValue={t(`chat.search.${key}`)} className={choiceRow}>
-          {key === 'file' ? <PaperClipIcon className="size-4 text-muted" aria-hidden="true" /> : <LinkIcon className="size-4 text-muted" aria-hidden="true" />}
+          {key === 'file' ? <PaperclipIcon className="size-4 text-muted" aria-hidden="true" /> : <LinkIcon className="size-4 text-muted" aria-hidden="true" />}
           <Label className="flex-1">{t(`chat.search.${key}`)}</Label>
           {filters[key] && <CheckIcon className="size-4 shrink-0" aria-hidden="true" />}
         </ListBox.Item>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Popover } from '@heroui/react';
-import { CakeIcon, ClockIcon, FaceSmileIcon, FlagIcon, GlobeAltIcon, HashtagIcon, LightBulbIcon, MagnifyingGlassIcon, PuzzlePieceIcon, ServerIcon, SparklesIcon, SunIcon, UserIcon } from '@heroicons/react/24/outline';
+import { CakeIcon, ClockIcon, FaceSmileIcon, FlagIcon, GlobeAltIcon, HashtagIcon, LightBulbIcon, MagnifyingGlassIcon, PuzzlePieceIcon, ServerIcon, SparklesIcon, SunIcon, UserIcon } from '@heroicons/react/24/solid';
 import { useT } from '../i18n';
 import { usePersonalItems } from '../chat/expressionPreferences';
 import { useStore } from '../store';
@@ -170,7 +170,7 @@ export function EmojiGrid({ custom, onPick, composer = false, addAction, startOn
 
   function renderItems(values: Item[], lazy = false) {
     return (
-      <div className={`grid gap-0.5 ${composer ? 'grid-cols-9 max-sm:grid-cols-8' : 'grid-cols-8'}`}>
+      <div className={`grid gap-0.5 ${composer ? 'grid-cols-9 max-sm:grid-cols-[repeat(auto-fill,minmax(34px,1fr))]' : 'grid-cols-8'}`}>
         {values.map((item) => (
           <button key={item.unicode} type="button" aria-label={item.label}
             data-emoji={item.unicode} onClick={(event) => choose(item, event.shiftKey)}

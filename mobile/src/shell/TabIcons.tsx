@@ -4,12 +4,12 @@ import Svg, { Circle, ClipPath, Defs, Image as SvgImage, Text as SvgText } from 
 import { mediaSource } from '../api';
 import { useStore } from '../store';
 import { AtriumMark } from '../components/Logo';
-import { HomeFilledIcon, HomeIcon } from '../icons';
+import { ChatsIcon } from '../icons';
 import type { User } from '../protocol';
 
 /** An icon for the native tab bar: a PNG at the screen's scale, `size` points across. */
 export type TabIcon = { uri: string; width: number; height: number; scale: number };
-export type TabIconName = 'home' | 'homeOn' | 'server' | 'serverOn' | 'you';
+export type TabIconName = 'home' | 'server' | 'serverOn' | 'you';
 
 const SIZE = 26;
 
@@ -23,8 +23,7 @@ export function TabIconShots({ onShot }: { onShot: (name: TabIconName, icon: Tab
   const take = (name: TabIconName) => (icon: TabIcon) => onShot(name, icon);
   return (
     <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', left: -1000, top: 0, flexDirection: 'row' }}>
-      <Shot onShot={take('home')}>{(ref) => <HomeIcon ref={ref} size={SIZE} color="#fff" />}</Shot>
-      <Shot onShot={take('homeOn')}>{(ref) => <HomeFilledIcon ref={ref} size={SIZE} color="#fff" />}</Shot>
+      <Shot onShot={take('home')}>{(ref) => <ChatsIcon ref={ref} size={SIZE} color="#fff" />}</Shot>
       {serverIcon ? (
         <Shot key={`server:${serverIcon}`} wait onShot={take('server')}>{(ref, loaded) => <Picture ref={ref} path={serverIcon} onLoad={loaded} />}</Shot>
       ) : (

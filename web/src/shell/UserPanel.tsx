@@ -1,8 +1,10 @@
 import { useRef, type ReactNode, type RefObject } from 'react';
+import { ArrowsRightLeftIcon, ClockIcon } from '@heroicons/react/24/solid';
 import { Button, Label, Popover, Switch, Tooltip } from '@heroui/react';
 import { useT } from '../i18n';
 import { dmTitle, isDmId, openDm, selectChannel, useStore } from '../store';
-import { leaveVoice, screenSource, setVoicePrefs, toggleCamera, toggleDeafen, toggleMute, toggleScreenShare } from '../voice/voice';
+import { ShareStatus } from '../voice/CallControls';
+import { canShareScreen, leaveVoice, switchScreenSource, setVoicePrefs, toggleCamera, toggleDeafen, toggleMute, toggleScreenShare } from '../voice/voice';
 import { Avatar } from '../ui/Avatar';
 import { useCallStats } from '../voice/stats';
 import { RecoveryStatus, RetryCall } from '../voice/Recovery';
@@ -17,9 +19,10 @@ import {
   MicIcon,
   MicSlashIcon,
   PhoneDownIcon,
-  ScreenIcon,
+  ScreenShareIcon,
   ScreenOffIcon,
   WaveformIcon,
+  WaveformSlashIcon,
   VideoIcon,
   VideoSlashIcon,
 } from '../ui/icons';
@@ -29,11 +32,9 @@ export function UserPanel() {
   // Your card opens above the whole panel, flush with its left edge, as in Discord.
   const island = useRef<HTMLDivElement>(null);
   return (
-    <div className="shrink-0 px-2">
-      <div ref={island} className="overflow-hidden rounded-card bg-island">
-        <VoiceStatus />
-        <MeRow island={island} />
-      </div>
+    <div ref={island} className="shrink-0 overflow-hidden rounded-panel bg-island">
+      <VoiceStatus />
+      <MeRow island={island} />
     </div>
   );
 }
@@ -52,27 +53,28 @@ function VoiceStatus() {
     return dm ? dmTitle(dm, s.users, s.me?.id) : '';
   });
   const cameraOn = useStore((s) => s.cameraOn);
+  const cameraPending = useStore((s) => s.cameraPending);
   const screenSharing = useStore((s) => s.screenSharing);
-  const source = useStore((s) => (s.screenSharing ? screenSource(s.room) : ''));
   const stats = useCallStats(!!channelId);
   if (!channelId) return <RetryCall />;
   const connected = status === 'connected';
+  const warning = !connected || recovering || syncing || stats?.quality === 'fair';
+  const tone = warning ? 'text-warning' : stats?.quality === 'bad' ? 'text-danger' : 'text-success';
 
   return (
     <div className="border-b-[0.5px] border-[#26262b] p-3">
       {screenSharing && (
-        <div className="mb-2 flex items-center gap-2 border-b-[0.5px] border-[#26262b] pb-2 pl-1.5">
-          <ScreenIcon className="shrink-0 text-muted" />
-          <span className="min-w-0 flex-1 truncate text-[14px] font-medium" title={source}>{source}</span>
-          <RoundButton size="sm" tone="ghost" label={t('shell.call.screenStop')} onPress={toggleScreenShare} className="hover:text-danger">
-            <ScreenOffIcon />
+        <div className="mb-2 flex items-center gap-1 border-b-[0.5px] border-[#26262b] pb-2 pl-1.5">
+          <ShareStatus stop={false} />
+          <RoundButton size="sm" tone="ghost" label={t('voice.screen.change')} isDisabled={!connected} onPress={switchScreenSource}>
+            <ArrowsRightLeftIcon aria-hidden="true" />
           </RoundButton>
         </div>
       )}
-      <div className="flex items-center gap-2 pl-1.5">
+      <div className={`flex items-center gap-2 pl-1.5 ${tone} [&>button:first-child]:text-inherit`}>
         <CallQuality stats={stats} connected={connected} />
-        <button onClick={() => (isDmId(channelId) ? openDm(channelId) : selectChannel(channelId))} className="min-w-0 flex-1 text-left">
-          <span className={`block text-[14px] font-medium ${connected ? 'text-foreground' : 'text-warning'}`}>
+        <button onClick={() => (isDmId(channelId) ? openDm(channelId) : selectChannel(channelId))} title={where} className="min-w-0 flex-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus">
+          <span className="block text-[14px] font-medium">
             {recovering ? <RecoveryStatus /> : connected ? t('shell.call.connected') : t('shell.call.connecting')}
           </span>
           <span className="block truncate text-[12px] text-muted hover:underline">{where}</span>
@@ -84,18 +86,21 @@ function VoiceStatus() {
         </RoundButton>
       </div>
       <BypassHint stats={stats} />
-      <div className="mt-2 grid grid-cols-3 gap-2">
-        <WideButton label={cameraOn ? t('shell.call.cameraOff') : t('shell.call.cameraOn')} on={cameraOn} disabled={!connected} onPress={toggleCamera}>
-          {cameraOn ? <VideoIcon /> : <VideoSlashIcon />}
+      <div className={`mt-2 grid gap-2 ${canShareScreen || screenSharing ? 'grid-cols-3' : 'grid-cols-2'}`}>
+        <WideButton label={t(cameraPending ? 'voice.camera.cancel' : cameraOn ? 'shell.call.cameraOff' : 'shell.call.cameraOn')} on={cameraOn && !cameraPending} disabled={!connected} onPress={toggleCamera}>
+          {cameraPending ? <ClockIcon aria-hidden="true" /> : cameraOn ? <VideoIcon /> : <VideoSlashIcon />}
         </WideButton>
-        <WideButton
-          label={screenSharing ? t('shell.call.screenStop') : t('shell.call.screenStart')}
-          on={screenSharing}
-          disabled={!connected}
-          onPress={toggleScreenShare}
-        >
-          {screenSharing ? <ScreenOffIcon /> : <ScreenIcon />}
-        </WideButton>
+        {(canShareScreen || screenSharing) && (
+          <WideButton
+            label={t(screenSharing ? 'voice.screen.stop' : 'shell.call.screenStart')}
+            hint={screenSharing ? undefined : t('shell.share.target')}
+            on={screenSharing}
+            disabled={!screenSharing && !connected}
+            onPress={toggleScreenShare}
+          >
+            {screenSharing ? <ScreenOffIcon /> : <ScreenShareIcon />}
+          </WideButton>
+        )}
         <SoundboardButton look="panel" stopsPlayback disabled={!connected} />
       </div>
     </div>
@@ -105,14 +110,17 @@ function VoiceStatus() {
 /** The bars next to the hang-up: one switch for noise suppression, so it can be turned on or off without the settings. */
 function NoiseButton() {
   const { t } = useT();
-  const on = useStore((s) => s.voicePrefs.noise !== 'off');
+  const mode = useStore((s) => s.voicePrefs.noise);
+  const fallback = useStore((s) => s.noiseState === 'fallback');
+  const on = mode !== 'off';
+  const status = t(!on ? 'voice.noise.off' : mode === 'rnnoise' && !fallback ? 'voice.noise.rnnoise' : 'voice.noise.browser');
   return (
     <Popover>
       <Tooltip delay={300} closeDelay={0}>
-        <Popover.Trigger aria-label={t('voice.noise.title')} className={`flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-focus ${on ? 'text-foreground' : 'text-muted'}`}>
-          <WaveformIcon size={18} />
+        <Popover.Trigger aria-label={t('voice.noise.title')} aria-description={status} className={`flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-focus ${on ? 'text-foreground' : 'text-muted'}`}>
+          {on ? <WaveformIcon size={18} /> : <WaveformSlashIcon size={18} />}
         </Popover.Trigger>
-        <Tooltip.Content>{t('voice.noise.title')}</Tooltip.Content>
+        <Tooltip.Content>{t('voice.noise.title')} · {status}</Tooltip.Content>
       </Tooltip>
       <Popover.Content placement="top" className="w-64">
         <Popover.Dialog aria-label={t('voice.noise.title')} className="p-4 outline-none">
@@ -130,13 +138,14 @@ function NoiseButton() {
   );
 }
 
-function WideButton(props: { label: string; on: boolean; disabled: boolean; onPress: () => void; children: ReactNode }) {
+function WideButton(props: { label: string; hint?: string; on: boolean; disabled: boolean; onPress: () => void; children: ReactNode }) {
   return (
     <Tooltip delay={300} closeDelay={0}>
       <Button
         fullWidth
         variant="tertiary"
         aria-label={props.label}
+        aria-description={props.hint}
         aria-pressed={props.on}
         isDisabled={props.disabled}
         onPress={props.onPress}
@@ -144,7 +153,7 @@ function WideButton(props: { label: string; on: boolean; disabled: boolean; onPr
       >
         {props.children}
       </Button>
-      <Tooltip.Content>{props.label}</Tooltip.Content>
+      <Tooltip.Content>{props.label}{props.hint && ` · ${props.hint}`}</Tooltip.Content>
     </Tooltip>
   );
 }
@@ -205,6 +214,7 @@ function ToggleWithDevice(props: { active: boolean; label: string; onPress: () =
           isIconOnly
           variant="ghost"
           aria-label={props.label}
+          aria-pressed={props.active}
           onPress={props.onPress}
           className={`h-9 w-9 min-w-9 rounded-l-full rounded-r-none p-0 [&_svg]:size-5 ${
             props.active ? '[--button-fg:var(--danger)] [--button-bg-hover:color-mix(in_oklab,var(--danger)_20%,transparent)]' : '[--button-fg:var(--muted)]'

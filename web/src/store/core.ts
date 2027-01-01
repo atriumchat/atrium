@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { toast } from '@heroui/react';
-import { shellSlice, type ShellSlice } from './shell';
+import { shellSlice, watchChannelMutes, type ShellSlice } from './shell';
 import { accountSlice, type AccountSlice } from './account';
 import { peopleSlice, type PeopleSlice } from './people';
 import { chatSlice, trimLeftConversation, type ChatSlice } from './chat';
@@ -53,6 +53,7 @@ export function showError(message: string) {
 }
 
 useStore.subscribe(trimLeftConversation);
+useStore.subscribe(watchChannelMutes);
 
 // Local development only: lets the browser console poke the state (e.g. fake who is talking).
 if (import.meta.env.DEV) (window as unknown as { __atrium: typeof useStore }).__atrium = useStore;

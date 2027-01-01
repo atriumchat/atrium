@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { ActivityIndicator, Pressable, View } from 'react-native';
 import { useStore, dmTitle } from '../store';
 import { leaveVoice, toggleMute, useVoice } from '../voice';
 import { useT } from '../i18n';
@@ -7,7 +7,7 @@ import { Text } from '../text';
 import { colors } from '../theme';
 import { Avatar } from '../components/Avatar';
 import { RoundButton } from '../components/ui';
-import { MicIcon, MicSlashIcon, PhoneDownIcon, SignalIcon } from '../icons';
+import { MicIcon, MicSlashIcon, PhoneDownIcon, PhoneIcon } from '../icons';
 import { voiceMembers } from '../format';
 import { NativeTabs } from 'expo-router/native-tabs';
 import { openRoom } from '../nav';
@@ -53,8 +53,8 @@ function CallRow({ compact = false }: { compact?: boolean }) {
   const size = compact ? 'sm' : 'md';
   return (
     <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: compact ? 12 : 10, paddingRight: 6 }}>
-      <Pressable accessibilityRole="button" onPress={open} style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        {compact ? null : (
+      <Pressable accessibilityRole="button" accessibilityLabel={compact ? `${name}, ${connected ? t('shell.call.connected') : t('shell.call.connecting')}` : undefined} onPress={open} style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        {compact ? <CallStateIcon connected={connected} /> : (
           <View style={{ flexDirection: 'row' }}>
             {faces.slice(0, 3).map((u, i) => (
               <View key={u} style={{ marginLeft: i ? -10 : 0, borderRadius: 17, borderWidth: 2, borderColor: colors.graphite }}>
@@ -99,6 +99,13 @@ export function CallPill() {
   );
 }
 
+/** Native reports connection state, not signal strength. */
+function CallStateIcon({ connected }: { connected: boolean }) {
+  return connected
+    ? <PhoneIcon size={18} color={colors.success} />
+    : <ActivityIndicator size="small" color={colors.warning} style={{ width: 18 }} />;
+}
+
 /** Inside a conversation (no tab bar there): a slim "voice connected" strip on top; tap it to go back to the call. */
 export function CallBar({ viewing = false }: { viewing?: boolean }) {
   const { t } = useT();
@@ -109,9 +116,9 @@ export function CallBar({ viewing = false }: { viewing?: boolean }) {
   const connected = status === 'connected';
   const tone = connected ? colors.success : colors.warning;
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingLeft: 12, paddingRight: 8, borderBottomWidth: 1, borderBottomColor: colors.separator, backgroundColor: 'rgba(48,209,88,0.1)' }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingLeft: 12, paddingRight: 8, borderBottomWidth: 1, borderBottomColor: colors.separator, backgroundColor: connected ? 'rgba(48,209,88,0.1)' : colors.graphite }}>
       <Pressable accessibilityRole="button" onPress={open} style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <SignalIcon size={18} color={tone} />
+        <CallStateIcon connected={connected} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={{ fontSize: 15, fontWeight: '500', lineHeight: 20, color: tone }}>{connected ? t('shell.call.connected') : t('shell.call.connecting')}</Text>
           <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 16, color: colors.muted }}>{name}{connected ? <> · <CallDuration /></> : null}</Text>

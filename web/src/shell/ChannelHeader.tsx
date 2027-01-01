@@ -6,6 +6,7 @@ import { useT } from '../i18n';
 import { Avatar } from '../ui/Avatar';
 import { MessageSearchButton } from '../chat/MessageSearch';
 import { InboxButton } from '../people/Inbox';
+import { DownloadAppButton } from './Downloads';
 import { desktop } from '../desktop';
 import { MemberGroups, MembersButton } from './ServerMembers';
 import { RoundButton } from '../ui/ui';
@@ -68,6 +69,7 @@ export function ChannelHeader(props: {
           <>
             {!showOnline && actions}
             {showOnline && !isMobile && <MembersButton />}
+            {!isMobile && <DownloadAppButton />}
             <MessageSearchButton shortLabel />
             {(menu || !desktop || showOnline) && <Popover>
               <Popover.Trigger className="header-action" aria-label={t('chat.more')}>
@@ -89,8 +91,9 @@ export function ChannelHeader(props: {
             {actions}
             {showOnline && <MembersButton />}
             {menu}
-            {!desktop && !compactTitle && (
+            {compactTitle ? <DownloadAppButton /> : !desktop && (
               <div className="ml-1 flex items-center gap-0.5 border-l border-separator pl-1">
+                <DownloadAppButton />
                 <InboxButton inHeader />
               </div>
             )}

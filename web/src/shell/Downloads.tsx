@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Tooltip } from '@heroui/react';
 import { t, useT } from '../i18n';
-import { WhereToUse } from '../account/WhereToUse';
+import { WhereToUse, whereToUseNeeded } from '../account/WhereToUse';
 import { DownloadIcon } from '../ui/icons';
 import { Window } from '../ui/Dialog';
 
@@ -15,10 +15,11 @@ export const DOWNLOADS = [
     file: '/download/Atrium-windows.exe' },
 ] as const;
 
-/** At the foot of the server rail, as in Discord: get the app for the computer. Shown only where it makes sense (see whereToUseNeeded): not in the desktop app or from the Home Screen. */
-export function DownloadRailButton() {
+/** Installer shortcut in the browser's header. The desktop app has its own updater. */
+export function DownloadAppButton() {
   const { t } = useT();
   const [open, setOpen] = useState(false);
+  if (!whereToUseNeeded()) return null;
   return (
     <>
       <Tooltip delay={0} closeDelay={0}>
@@ -26,11 +27,11 @@ export function DownloadRailButton() {
           render={(attributes) => <button {...attributes} />}
           onClick={() => setOpen(true)}
           aria-label={t('settings.downloads.button')}
-          className="flex h-12 w-12 items-center justify-center rounded-full bg-default text-success transition-colors hover:bg-success hover:text-success-foreground focus-visible:ring-2 focus-visible:ring-focus"
+          className="header-action"
         >
-          <DownloadIcon size={22} />
+          <DownloadIcon size={18} className="text-success" />
         </Tooltip.Trigger>
-        <Tooltip.Content placement="right">{t('settings.downloads.button')}</Tooltip.Content>
+        <Tooltip.Content placement="bottom">{t('settings.downloads.button')}</Tooltip.Content>
       </Tooltip>
       {open && <DownloadDialog onClose={() => setOpen(false)} />}
     </>

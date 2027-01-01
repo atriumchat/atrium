@@ -3,8 +3,10 @@ import { Popover } from '@heroui/react';
 import { useStore } from '../store';
 import type { User } from '../types';
 import { VolumeSlider } from '../ui/ui';
-import { HeadphonesSlashIcon, MicSlashIcon } from '../ui/icons';
+import { useParticipantAudio } from './devices';
+import { HeadphonesSlashIcon, MicSlashIcon, SpeakerSlashIcon } from '../ui/icons';
 import { useT } from '../i18n';
+import { useCallBackground } from './background';
 
 /**
  * People in a call drawn as photo circles instead of tiles. Three layouts:
@@ -56,6 +58,7 @@ function useBox(ref: RefObject<HTMLElement | null>) {
  * returns false the loop stops, so a quiet call costs no CPU. The loop restarts whenever `deps` change.
  */
 function useFrame(step: (t: number) => boolean, deps: unknown[]) {
+  const background = useCallBackground();
   const ref = useRef(step);
   ref.current = step;
   const raf = useRef(0);
@@ -64,16 +67,16 @@ function useFrame(step: (t: number) => boolean, deps: unknown[]) {
       cancelAnimationFrame(raf.current);
       raf.current = 0;
     },
-    [],
+    [background],
   );
   useEffect(() => {
-    if (raf.current) return;
+    if (background || raf.current) return;
     const loop = (now: number) => {
       raf.current = ref.current(now / 1000) ? requestAnimationFrame(loop) : 0;
     };
     raf.current = requestAnimationFrame(loop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [background, ...deps]);
 }
 
 /** Below this many pixels of movement per frame the eye can't tell, so the layout counts as settled. */
@@ -153,7 +156,7 @@ function Bubble(props: { person: BubblePerson; nodeRef: (el: HTMLDivElement | nu
   const user = useStore((s) => s.users[person.id]);
   const isMe = useStore((s) => s.me?.id === person.id);
   const name = user?.name ?? '…';
-  const off = person.muted || person.deafened;
+  const { muted, deafened, mutedHere } = useParticipantAudio(person.id, person, live && !person.ringing);
 
   const face = (
     <span className={`block h-full w-full overflow-hidden rounded-full bg-default ${person.ringing ? 'opacity-40' : ''}`}>
@@ -184,14 +187,22 @@ function Bubble(props: { person: BubblePerson; nodeRef: (el: HTMLDivElement | nu
           </span>
         )}
       </div>
-      {badge && off && (
+      {badge && (muted || deafened) && (
         // Leave the bottom of a named bubble free for the tag, including on a short landscape display.
         <span
           className="pointer-events-none absolute left-0 top-0 flex size-5 items-center justify-center rounded-full bg-default text-white ring-2 ring-[var(--app-window)] will-change-transform"
           style={{ transform: `translate(calc(var(--bubble-r) * 0.59px - 10px), calc(var(--bubble-r) * ${props.showName ? -0.59 : 0.59}px - 10px))` }}
         >
-          {person.deafened ? <HeadphonesSlashIcon size={13} /> : <MicSlashIcon size={13} />}
-          <span className="sr-only">{t(person.deafened ? 'shell.audio.deafened' : 'shell.audio.muted')}</span>
+          {deafened ? <HeadphonesSlashIcon size={13} /> : <MicSlashIcon size={13} />}
+          <span className="sr-only">{t(deafened ? 'voice.micTest.deafened' : 'shell.audio.muted')}</span>
+        </span>
+      )}
+      {badge && mutedHere && (
+        <span
+          className="pointer-events-none absolute left-0 top-0 flex size-5 items-center justify-center rounded-full bg-default text-danger ring-2 ring-[var(--app-window)]"
+          style={{ transform: 'translate(calc(var(--bubble-r) * -0.59px - 10px), calc(var(--bubble-r) * -0.59px - 10px))' }}
+        >
+          <SpeakerSlashIcon size={13} role="img" aria-label={t('voice.status.mutedHere')} />
         </span>
       )}
       {props.showName ? (

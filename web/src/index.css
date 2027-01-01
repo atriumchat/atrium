@@ -242,7 +242,7 @@ html[data-desktop] body::before {
 html[data-desktop]:not([data-desktop="darwin"]) body::before {
   right: 200px;
 }
-/* The main window's title row (shell/TitleBar.tsx): drags like the strip; the bell in it stays clickable. */
+/* The window's title row drags like the strip. Its update and inbox buttons stay clickable. */
 .desktop-titlebar {
   -webkit-app-region: drag;
   app-region: drag;
@@ -254,6 +254,12 @@ html[data-desktop]:not([data-desktop="darwin"]) body::before {
 }
 html[data-desktop]:not([data-desktop="darwin"]) .desktop-titlebar-end {
   right: 152px;
+}
+/* Keep the centred wordmark clear of the actions and system buttons in a narrow desktop window. */
+@media (max-width: 599px) {
+  html[data-desktop]:not([data-desktop="darwin"]) .desktop-titlebar > span {
+    display: none;
+  }
 }
 
 body {

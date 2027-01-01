@@ -99,6 +99,18 @@ h1 {
   background: var(--default);
   color: var(--fg);
 }
+.options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.quality {
+  font-size: 13px;
+  color: #b6b6bf;
+  font-variant-numeric: tabular-nums;
+}
 .tabs {
   display: flex;
   width: max-content;
@@ -339,6 +351,11 @@ footer {
   transform: translateX(14px);
 }
 
+@media (max-width: 560px) {
+  header, main, footer { padding-inline: 16px; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .primary, .quiet { padding-inline: 14px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::after {

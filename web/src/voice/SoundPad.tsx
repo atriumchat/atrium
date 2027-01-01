@@ -256,7 +256,7 @@ function Peek({ onAll }: { onAll: () => void }) {
               className="h-10 w-full min-w-0 justify-start gap-1.5 overflow-hidden rounded-row px-2 text-[13px]"
             >
               <span aria-hidden className="flex size-5 shrink-0 items-center justify-center text-[17px] leading-none">
-                {on ? <StopIcon size={13} /> : sound.emoji ? <EmojiText text={sound.emoji} unicodeOnly /> : <SoundboardIcon size={15} className="text-muted" />}
+                {on ? <StopIcon size={13} /> : sound.emoji ? <EmojiText text={sound.emoji} unicodeOnly /> : <PlayIcon size={15} className="text-muted" />}
               </span>
               <span className="min-w-0 truncate">{sound.name}</span>
             </Button>
@@ -432,15 +432,17 @@ function VolumeButton() {
   const { t } = useT();
   const volume = useStore((s) => s.soundboard.volume);
   const muted = useStore((s) => s.soundboard.muted);
+  const silent = muted || volume === 0;
   const label = t("voice.soundboard.volume");
+  const status = muted ? t("voice.soundboard.mute") : Math.round(volume * 100) + "%";
   return (
     <Popover>
       <Tooltip delay={250} closeDelay={0}>
-        <Button isIconOnly variant="tertiary" aria-label={label}
-          className={`size-10 rounded-full p-0 aria-expanded:[--button-bg:var(--surface-tertiary)] ${muted ? "text-foreground" : "text-muted"}`}>
-          {muted ? <SpeakerSlashIcon size={18} /> : <SpeakerIcon size={18} />}
+        <Button isIconOnly variant="tertiary" aria-label={label} aria-description={status}
+          className={`size-10 rounded-full p-0 aria-expanded:[--button-bg:var(--surface-tertiary)] ${silent ? "text-foreground" : "text-muted"}`}>
+          {silent ? <SpeakerSlashIcon size={18} /> : <SpeakerIcon size={18} />}
         </Button>
-        <Tooltip.Content placement="top">{label}</Tooltip.Content>
+        <Tooltip.Content placement="top">{label} · {status}</Tooltip.Content>
       </Tooltip>
       <Popover.Content placement="bottom end" className="w-64">
         <Popover.Dialog
@@ -537,12 +539,12 @@ function SoundTile({
           className="relative h-full min-w-0 flex-1 justify-start gap-1.5 rounded-full pl-2 pr-2 text-left text-[13px] focus-visible:ring-inset [@media(hover:none)]:pr-9"
         >
           <span aria-hidden className="flex size-5 shrink-0 items-center justify-center text-[17px] leading-none">
-            {playing ? <StopIcon size={13} /> : sound.emoji ? <EmojiText text={sound.emoji} unicodeOnly /> : <SoundboardIcon size={15} className="text-muted" />}
+            {playing ? <StopIcon size={13} /> : sound.emoji ? <EmojiText text={sound.emoji} unicodeOnly /> : <PlayIcon size={15} className="text-muted" />}
           </span>
           <span className="min-w-0 flex-1 truncate">{sound.name}</span>
           {long && <span className="shrink-0 text-[11px] text-muted">{clock(sound.durationMs)}</span>}
         </Button>
-        <Tooltip.Content placement="bottom">{sound.name}</Tooltip.Content>
+        <Tooltip.Content placement="bottom">{broadcast}</Tooltip.Content>
       </Tooltip>
       <div
         data-on={previewing || menu ? "" : undefined}

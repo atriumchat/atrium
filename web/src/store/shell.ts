@@ -1,4 +1,4 @@
-import type { Category, Channel, CustomEmoji, Sticker } from '../types';
+import type { Category, Channel, ChannelMutes, CustomEmoji, Sticker } from '../types';
 import type { DesktopUpdate } from '../desktop';
 import { get, set, type State } from './core';
 
@@ -27,8 +27,11 @@ export type ShellSlice = {
   /** A voice room's chat is shown beside the call; only then is it read. */
   voiceChatOpen: boolean;
   canManageChannels: boolean;
-  /** Channels this person muted: no counter, nothing on the app badge. */
+  /** A muted channel still has a visible mention badge, but no message sounds. */
   mutedChannels: string[];
+  /** Deadlines in local time. null means a server without duration support. */
+  mutedUntil: Record<string, number> | null;
+  muteTime: number;
   /** A newer build of the site is out than the one running in this tab / window (updates.ts). */
   siteUpdate: boolean;
   /** The desktop app's own update, when running in it (desktop/updater.js). */
@@ -61,6 +64,8 @@ export function shellSlice(): ShellSlice {
     voiceChatOpen: false,
     canManageChannels: false,
     mutedChannels: [],
+    mutedUntil: null,
+    muteTime: 0,
     siteUpdate: false,
     desktopUpdate: null,
     mode: 'home',
@@ -71,6 +76,39 @@ export function shellSlice(): ShellSlice {
     mobileDetail: false,
     picker: null,
   };
+}
+
+/** The HTTP response, bootstrap and other tabs all carry the same snapshot. A late
+ * response should never restore an earlier mute. Adjust deadlines for client clock skew. */
+export function channelMuteState({ mutedChannels = [], mutedUntil, muteTime = 0 }: ChannelMutes) {
+  if (muteTime && muteTime < get().muteTime) return {};
+  const offset = muteTime ? Date.now() - muteTime : 0;
+  return { mutedChannels, muteTime,
+    mutedUntil: mutedUntil ? Object.fromEntries(Object.entries(mutedUntil).map(([id, end]) => [id, end + offset])) : null,
+  };
+}
+
+export function channelMuted(id: string, state = get()) {
+  const end = state.mutedUntil?.[id];
+  return state.mutedChannels.includes(id) && (end === undefined || end > Date.now());
+}
+
+/** One deadline while any channels are muted temporarily. No polling and no late
+ * unmute request that could override a newer preference on another device. */
+let muteTimer: ReturnType<typeof setTimeout> | undefined;
+export function watchChannelMutes(state: State, previous: State) {
+  const times = state.mutedUntil;
+  if (times === previous.mutedUntil) return;
+  clearTimeout(muteTimer);
+  if (!times) return;
+  const next = Math.min(...Object.values(times));
+  if (!Number.isFinite(next)) return;
+  muteTimer = setTimeout(() => {
+    if (get().mutedUntil !== times) return;
+    const now = Date.now();
+    const mutedUntil = Object.fromEntries(Object.entries(times).filter(([, end]) => end > now));
+    set({ mutedUntil, mutedChannels: get().mutedChannels.filter((id) => !times[id] || times[id] > now) });
+  }, Math.max(0, next - Date.now()));
 }
 
 /** A new channel list from the server. If the open channel was deleted, fall back to the first text one. */

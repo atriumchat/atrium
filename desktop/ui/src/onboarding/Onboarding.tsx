@@ -314,9 +314,8 @@ export function Onboarding() {
               onChange={(e) => (setPassword(e.target.value), setError(''))}
               placeholder={t('ob.passwordHint')}
               trailing={
-                <button className="eye" type="button" aria-label={t('ob.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword((v) => !v)}>
-                  {/* What the field shows now: an eye while the password is in sight, crossed out while it's hidden. */}
-                  {showPassword ? <EyeIcon aria-hidden="true" /> : <EyeSlashIcon aria-hidden="true" />}
+                <button className="eye" type="button" aria-label={t(showPassword ? 'ob.hidePassword' : 'ob.showPassword')} title={t(showPassword ? 'ob.hidePassword' : 'ob.showPassword')} onClick={() => setShowPassword((v) => !v)}>
+                  {showPassword ? <EyeSlashIcon aria-hidden="true" /> : <EyeIcon aria-hidden="true" />}
                 </button>
               }
             />
@@ -491,7 +490,7 @@ function Records({ names, ip }: { names: string[]; ip: string }) {
           <code title={name}>{name}</code>
           <span className="to">{ip}</span>
           {/* A round icon, not a word: a long name needs the row's width. */}
-          <button className="icon" type="button" title={t('ob.copy')} aria-label={t('ob.copy')} onClick={() => void copy(name)}>
+          <button className="icon" type="button" title={t(copied === name ? 'ob.copied' : 'ob.copy')} aria-label={t(copied === name ? 'ob.copied' : 'ob.copy')} onClick={() => void copy(name)}>
             {copied === name ? <Check /> : <DocumentDuplicateIcon aria-hidden="true" />}
           </button>
         </div>

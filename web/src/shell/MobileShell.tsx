@@ -6,19 +6,21 @@ import { HomeContent, homeBadgeCount, serverBadgeCount, ServerContent } from './
 import { Sidebar } from './Sidebar';
 import { Badge, FeedDm, useDmList } from './HomeSidebar';
 import { RoomCards } from '../people/WhoWhere';
+import { desktop } from '../desktop';
 import { InboxButton } from '../people/Inbox';
 import { EmptyState } from '../ui/Illustrations';
 import { Avatar } from '../ui/Avatar';
 import { CallDuration } from '../voice/CallDuration';
+import { ShareStatus } from '../voice/CallControls';
 import { ServerMark } from '../ui/Logo';
 import { RoundButton } from '../ui/ui';
-import { SyncBanner, UpdateBanner } from './UpdateBanner';
+import { SyncBanner, UpdateNotice } from './UpdateBanner';
 import { YouTab } from './YouTab';
 import { usePush } from '../ui/PushPage';
-import { RecoveryStatus, RetryCall } from '../voice/Recovery';
-import { BypassHint } from '../voice/Bypass';
+import { DeviceRecovery, RecoveryStatus, RetryCall } from '../voice/Recovery';
+import { BypassHint, ConnectionSignal } from '../voice/Bypass';
 import { useCallStats } from '../voice/stats';
-import { HomeFilledIcon, HomeIcon, MicIcon, MicSlashIcon, PhoneDownIcon, PlusIcon, SearchIcon, SignalIcon, UsersIcon } from '../ui/icons';
+import { HomeFilledIcon, HomeIcon, MicIcon, MicSlashIcon, PhoneDownIcon, PlusIcon, SearchIcon, UsersIcon } from '../ui/icons';
 
 /**
  * Phone layout: three tabs at the bottom (home, server, you) that switch instantly, and conversations that
@@ -45,7 +47,8 @@ export function MobileShell() {
           ))}
         </div>
         {!detail && <SyncBanner />}
-        <UpdateBanner />
+        {!detail && <DeviceRecovery />}
+        {!desktop && <UpdateNotice />}
         <CallPill />
         <TabBar />
         <div ref={push.dimRef} className="pointer-events-none absolute inset-0 bg-black opacity-0" />
@@ -57,6 +60,7 @@ export function MobileShell() {
           {...push.swipe}
         >
           {detail && <SyncBanner />}
+          {detail && <DeviceRecovery />}
           <CallBar />
           <div className="flex min-h-0 flex-1 flex-col">{mode === 'home' ? <HomeContent /> : <ServerContent />}</div>
         </div>
@@ -91,7 +95,8 @@ function CallPill() {
   const users = useStore((s) => s.users);
   const meId = useStore((s) => s.me?.id);
   const voiceState = useStore((s) => s.voiceState);
-  const stats = useCallStats(!!id);
+  const visible = useStore((s) => !s.mobileDetail);
+  const stats = useCallStats(!!id && visible);
   if (!id) return <RetryCall />;
   const connected = status === 'connected';
   const inside = voiceMembers(voiceState, id).map((e) => e.userId);
@@ -100,6 +105,7 @@ function CallPill() {
   return (
     <div className="shrink-0 px-4 pt-2">
       <BypassHint stats={stats} />
+      {visible && <ShareStatus />}
       <div className="mt-2 flex h-14 items-center gap-2.5 rounded-full border-[0.5px] border-white/10 bg-default pl-2.5 pr-1.5">
         <button onClick={open} className="flex min-w-0 flex-1 items-center gap-3 text-left">
           <span className="flex shrink-0 -space-x-2.5">
@@ -111,7 +117,7 @@ function CallPill() {
           </span>
           <span className="min-w-0">
             <span className="block truncate text-[14px] font-semibold leading-5">{name}</span>
-            <span className={`block text-[12px] leading-4 tabular-nums ${connected ? 'text-success' : 'text-warning'}`}>
+            <span className={`block text-[12px] leading-4 tabular-nums ${connected && !recovering ? 'text-success' : 'text-warning'}`}>
               {recovering ? <RecoveryStatus compact /> : connected ? (
                 <>
                   {t('shell.call.inVoice')} · <CallDuration />
@@ -122,7 +128,7 @@ function CallPill() {
             </span>
           </span>
         </button>
-        <RoundButton tone={micOff ? 'on' : 'plain'} alert={micOff} label={micOff ? t('shell.call.micOn') : t('shell.call.micOff')} onPress={toggleMute}>
+        <RoundButton tone={micOff ? 'on' : 'plain'} alert={micOff} pressed={micOff} label={micOff ? t('shell.call.micOn') : t('shell.call.micOff')} onPress={toggleMute}>
           {micOff ? <MicSlashIcon /> : <MicIcon />}
         </RoundButton>
         <RoundButton tone="danger" label={t('shell.call.disconnect')} onPress={() => leaveVoice()}>
@@ -141,19 +147,25 @@ function CallBar() {
   const recovering = useStore((s) => !!s.voiceRecovery);
   const micOff = useStore((s) => s.muted || s.deafened);
   const viewing = useStore((s) => s.mobileDetail && (s.mode === 'server' ? s.selectedChannelId : s.homeView) === s.voiceChannelId);
+  const chatCoversCall = useStore((s) => s.mode === 'server' && s.voiceChatOpen && s.screenSharing);
   // Hidden while you're looking at the call itself: no stats to poll then.
   const stats = useCallStats(!!id && !viewing);
   if (!id) return <RetryCall />;
-  if (viewing) return recovering ? <div className="shrink-0 bg-warning/10 px-2 py-1 text-center text-sm"><RecoveryStatus /></div> : null;
+  if (viewing) return (
+    <>
+      {chatCoversCall && <div className="shrink-0 px-3 py-1"><ShareStatus /></div>}
+      {recovering && <div className="shrink-0 bg-warning/10 px-2 py-1 text-center text-sm"><RecoveryStatus /></div>}
+    </>
+  );
   const connected = status === 'connected';
 
   return (
-    <div className="shrink-0 border-b border-separator bg-success/10 py-1.5 pl-3 pr-2">
+    <div className={`shrink-0 border-b border-separator py-1.5 pl-3 pr-2 ${connected && !recovering ? 'bg-success/10' : 'bg-warning/10'}`}>
     <div className="flex items-center gap-2">
       <button onClick={open} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-        <SignalIcon size={18} className={connected && !recovering ? 'text-success' : 'text-warning'} />
+        <ConnectionSignal stats={stats} connected={connected && !recovering} />
         <span className="min-w-0">
-          <span className={`block text-[14px] font-medium leading-5 ${connected ? 'text-success' : 'text-warning'}`}>
+          <span className={`block text-[14px] font-medium leading-5 ${connected && !recovering ? 'text-success' : 'text-warning'}`}>
             {recovering ? <RecoveryStatus compact /> : connected ? t('shell.call.connected') : t('shell.call.connecting')}
           </span>
           <span className="block truncate text-[12px] tabular-nums text-muted">
@@ -167,13 +179,14 @@ function CallBar() {
           </span>
         </span>
       </button>
-      <RoundButton size="sm" tone={micOff ? 'on' : 'plain'} alert={micOff} label={micOff ? t('shell.call.micOn') : t('shell.call.micOff')} onPress={toggleMute}>
+      <RoundButton size="sm" tone={micOff ? 'on' : 'plain'} alert={micOff} pressed={micOff} label={micOff ? t('shell.call.micOn') : t('shell.call.micOff')} onPress={toggleMute}>
         {micOff ? <MicSlashIcon /> : <MicIcon />}
       </RoundButton>
       <RoundButton size="sm" tone="danger" label={t('shell.call.disconnect')} onPress={() => leaveVoice()}>
         <PhoneDownIcon />
       </RoundButton>
     </div>
+    <ShareStatus />
     <BypassHint stats={stats} />
     </div>
   );
@@ -195,7 +208,7 @@ function TabHeader({ friends = false }: { friends?: boolean }) {
           {incoming > 0 && <span className="absolute -right-0.5 -top-0.5 min-w-[18px] rounded-full bg-danger px-1 text-center text-[11px] font-medium leading-[18px] text-white ring-2 ring-[var(--app-window)]">{incoming > 99 ? '99+' : incoming}</span>}
         </button>
       )}
-      <InboxButton />
+      {!desktop && <InboxButton />}
     </header>
   );
 }

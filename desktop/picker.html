@@ -12,9 +12,12 @@
         <h1 data-i18n="picker.title"></h1>
         <button class="close" id="close" type="button" data-i18n-attr="aria-label:picker.close">×</button>
       </div>
-      <div class="tabs" role="tablist" data-i18n-attr="aria-label:picker.title">
-        <button class="tab" id="tab-window" type="button" role="tab" aria-controls="window" aria-selected="true" data-i18n="picker.windows"></button>
-        <button class="tab" id="tab-screen" type="button" role="tab" aria-controls="screen" aria-selected="false" data-i18n="picker.screens"></button>
+      <div class="options">
+        <div class="tabs" role="tablist" data-i18n-attr="aria-label:picker.title">
+          <button class="tab" id="tab-window" type="button" role="tab" aria-controls="window" aria-selected="true" data-i18n="picker.windows"></button>
+          <button class="tab" id="tab-screen" type="button" role="tab" aria-controls="screen" aria-selected="false" data-i18n="picker.screens"></button>
+        </div>
+        <span class="quality" id="quality" data-i18n="picker.quality"></span>
       </div>
     </header>
     <main>
@@ -37,7 +40,7 @@
       </button>
       <span class="spacer"></span>
       <button class="quiet" id="cancel" type="button" data-i18n="picker.cancel"></button>
-      <button class="primary" id="show" type="button" disabled data-i18n="picker.share"></button>
+      <button class="primary" id="show" type="button" aria-describedby="quality" disabled data-i18n="picker.share"></button>
     </footer>
     <script src="i18n.js"></script>
     <script src="i18n-page.js"></script>

@@ -19,6 +19,7 @@ type Props = {
 export function Avatar({ user, size = 32, speaking = false, dimmed = false, online = false, ringBg = 'var(--app-window)', status }: Props) {
   const { t } = useT();
   const shown = status ?? user?.status ?? 'online';
+  const presence = shown === 'dnd' ? t('common.status.dnd') : shown === 'invisible' ? t('common.status.invisible') : t('common.status.online');
   const letter = (user?.name ?? '?').trim().charAt(0).toUpperCase() || '?';
   const dot = Math.max(10, Math.round(size * 0.31));
   return (
@@ -41,7 +42,9 @@ export function Avatar({ user, size = 32, speaking = false, dimmed = false, onli
       {online && (
         <span
           className="absolute flex items-center justify-center rounded-full"
-          title={shown === 'dnd' ? t('common.status.dnd') : shown === 'invisible' ? t('common.status.invisible') : t('common.status.online')}
+          role="img"
+          aria-label={presence}
+          title={presence}
           style={{
             width: dot,
             height: dot,

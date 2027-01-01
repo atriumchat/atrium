@@ -26,7 +26,7 @@ export const micOutputWanted = () => micWanted() && (!gateOn(useStore.getState()
 const held = new WeakSet<MediaStreamTrack>();
 export function holdMicOutput(media: MediaStreamTrack) {
   held.add(media);
-  media.enabled = false;
+  if (media.enabled) media.enabled = false;
 }
 
 export function syncMicOutput() {
@@ -57,6 +57,7 @@ function onLevel(db: number) {
   } else if (open && db < threshold - CLOSE_MARGIN_DB && now - lastLoud > HOLD_MS) {
     open = false;
   }
+  // The SDK can replace a sender between samples, even while the gate stays closed.
   syncMicOutput();
 }
 

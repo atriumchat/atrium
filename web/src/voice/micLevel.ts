@@ -11,8 +11,15 @@ import { getPreferredDevice } from './devices';
 type Listener = (db: number) => void;
 
 const listeners = new Set<Listener>();
+const observers = new Set<Listener>();
+
+/** Settings can show the gate's existing signal without keeping a second capture alive. */
+export function observeMicLevel(listener: Listener) {
+  observers.add(listener);
+  return () => { observers.delete(listener); };
+}
 let running: { stop: () => void; device: string | undefined } | null = null;
-let starting: object | null = null;
+let starting: { device?: string } | null = null;
 
 export function watchMic(listener: Listener): () => void {
   listeners.add(listener);
@@ -23,17 +30,27 @@ export function watchMic(listener: Listener): () => void {
   };
 }
 
+/** Only a confirmed device change in this tab can move the gate. Also retry a failed start. */
+export function refreshMicLevel() {
+  if (!listeners.size) return;
+  const device = getPreferredDevice('audioinput');
+  if ((starting && starting.device === device) || (running && running.device === device)) return;
+  stop();
+  void start();
+}
+
 function stop() {
   starting = null;
   running?.stop();
   running = null;
+  for (const observer of observers) observer(-100);
 }
 
 async function start() {
   // Invalidate only the previous attempt. A stopped meter must be startable again.
-  const ticket = {};
-  starting = ticket;
   const device = getPreferredDevice('audioinput');
+  const ticket = { device };
+  starting = ticket;
   let stream: MediaStream;
   try {
     // Echo cancelled like what goes into the call, so the people you hear don't count as you speaking; no suppression
@@ -53,40 +70,52 @@ async function start() {
     return;
   }
   starting = null;
-  let context: AudioContext;
+  let context: AudioContext | undefined;
+  let source: MediaStreamAudioSourceNode;
+  let analyser: AnalyserNode;
   try {
     context = new AudioContext();
+    source = context.createMediaStreamSource(stream);
+    analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    source.connect(analyser);
   } catch {
-    showError(t('voice.err.meter'));
     stream.getTracks().forEach((track) => track.stop());
+    void context?.close().catch(() => undefined);
+    showError(t('voice.err.meter'));
     return;
   }
-  void context.resume().catch(() => undefined);
-  const source = context.createMediaStreamSource(stream);
-  const analyser = context.createAnalyser();
-  analyser.fftSize = 1024;
-  source.connect(analyser);
+  const meter = context;
+  // Recover an interrupted meter after sleep or an output change without reopening the mic.
+  const resume = () => {
+    if (meter.state !== 'running' && meter.state !== 'closed') void meter.resume().catch(() => undefined);
+  };
+  meter.addEventListener('statechange', resume);
+  resume();
   const samples = new Float32Array(analyser.fftSize);
   const timer = window.setInterval(() => {
-    // Another microphone was picked: start over on it.
-    if (getPreferredDevice('audioinput') !== device) {
-      stop();
-      if (listeners.size) void start();
-      return;
-    }
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
-    for (const sample of samples) sum += sample * sample;
-    const db = 10 * Math.log10(sum / samples.length || 1e-12);
-    for (const listener of listeners) listener(Math.max(-100, db));
+    for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+    const db = Math.max(-100, 10 * Math.log10(sum / samples.length));
+    for (const listener of listeners) listener(db);
+    for (const listener of observers) listener(db);
   }, 25);
+  const input = stream.getAudioTracks()[0];
+  const ended = () => {
+    stop();
+    showError(t('voice.err.meter'));
+  };
+  input?.addEventListener('ended', ended);
   running = {
     device,
     stop: () => {
+      input?.removeEventListener('ended', ended);
       window.clearInterval(timer);
       source.disconnect();
       stream.getTracks().forEach((track) => track.stop());
-      void context.close();
+      meter.removeEventListener('statechange', resume);
+      void meter.close().catch(() => undefined);
     },
   };
 }

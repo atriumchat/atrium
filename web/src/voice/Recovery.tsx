@@ -2,6 +2,8 @@ import { useStore } from '../store';
 import { useT } from '../i18n';
 import { CallDuration } from './CallDuration';
 import { joinVoice } from './voice';
+import { deviceChoice, setPreferredDevice, useDeviceInventory } from './devices';
+import { supportsOutputSelection } from './micTest';
 
 export function RecoveryStatus({ compact = false }: { compact?: boolean }) {
   const { t } = useT();
@@ -30,4 +32,34 @@ export function RetryCall() {
       </div>
     </div>
   );
+}
+
+/** Keep an explicit selection on disconnect. An SDK or OS fallback is visible, never persisted
+ * as the user's choice. Handle one missing route at a time so which one changes is unambiguous. */
+export function DeviceRecovery() {
+  const { t } = useT();
+  const enabled = useStore((s) => !!s.room && s.voiceStatus === 'connected' && !s.voiceRecovery);
+  const devices = useDeviceInventory(enabled);
+  if (!enabled || !devices.devices) return null;
+  for (const kind of ['audioinput', 'audiooutput'] as const) {
+    const device = deviceChoice(devices, kind, kind === 'audioinput' || supportsOutputSelection());
+    const { issue, current, active, missing } = device;
+    if (current === 'default' || (!missing && (!active || issue))) continue;
+    const title = t(kind === 'audioinput' ? 'voice.devices.input' : 'voice.devices.output');
+    const text = missing ? t('voice.devices.notFound', { device: title, name: device.label })
+      : t('voice.devices.different', { device: title, name: active ?? '' });
+    return (
+      <div className="shrink-0 rounded-card bg-warning/10 px-3 py-1 text-[13px]">
+        <div role="status" className="text-warning">
+          <p className="truncate" title={text}>{text}</p>
+          {missing && active && <p className="truncate" title={active}>{t('shell.audio.active', { name: active })}</p>}
+        </div>
+        <button type="button" className="min-h-8 rounded underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-focus"
+          disabled={device.pending} onClick={() => void setPreferredDevice(kind, missing ? 'default' : current)}>
+          {t(missing ? 'voice.devices.useDefault' : 'voice.devices.useSaved')}
+        </button>
+      </div>
+    );
+  }
+  return null;
 }

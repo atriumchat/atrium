@@ -69,6 +69,7 @@ function setup() {
   const searchHits = [first, second, third, fourth];
   api.markRead = async () => ({ ok: true });
   api.messages = api.dmMessages = async (id) => id === channel.id ? [messageFor(localMessage)] : [];
+  api.pins = async () => [{ ...messageFor(first), content: '', attachments: [{ kind: 'file', name: 'voice.ogg', size: 12 }] }];
   api.myInvite = async () => ({ code: 'FIXTURE', invited: [], limit: null });
   api.checkToken = async () => { throw new Error('No network for fixture'); };
   api.searchMessages = async (params) => {
@@ -113,15 +114,24 @@ run.onclick = async () => {
     await waitFor(() => chip(t('chat.search.file')), 'file chip');
     check(requests.length === 0, 'Draft filters do not submit the search');
     key(input(), 'Enter');
-    const row = await waitFor(() => result(first), 'matching first result');
+    await waitFor(() => result(first), 'matching first result');
     const opened = panel();
     check(desktop ? opened.tagName === 'ASIDE' : !!opened.closest('[role="dialog"]'), 'Correct results layout for viewport');
     check(requests.at(-1).q === 'launch' && requests.at(-1).author === alice.id && requests.at(-1).file === 'true', 'Query, author and file filters submitted');
-    row.focus();
-    row.click();
+    if (desktop) {
+      const previous = requests.length;
+      change(input(), '');
+      await waitFor(() => !result(first) && panel().textContent.includes(t('chat.search.changed')), 'results hidden when changing query');
+      check(requests.length === previous, 'Editing never submits a request');
+      change(input(), ' launch ');
+      key(input(), 'Enter');
+    }
+    const currentRow = await waitFor(() => result(first), 'matching result after edit');
+    currentRow.focus();
+    currentRow.click();
     await waitFor(() => document.getElementById('msg-first') && useStore.getState().selectedChannelId === target.id, 'first result opened in another channel');
     if (desktop) {
-      check(panel() === opened && result(first) === row && document.activeElement === row, 'Results and focus retained on desktop');
+      check(panel() === opened && result(first) === currentRow && document.activeElement === currentRow, 'Results and focus retained on desktop');
     } else {
       await waitFor(() => !panel() && document.activeElement === trigger(), 'compact results close and focus returns');
     }
@@ -144,6 +154,38 @@ run.onclick = async () => {
     if (desktop) key(input(), 'Escape');
     await waitFor(() => !panel() && !input() && document.activeElement === trigger(), 'Escape restores focus to the trigger');
     output.textContent += '\nPASS DM jump, Russian labels and Escape focus';
+    // A cached result and a detached context must offer the same route back to the end.
+    const history = Array.from({ length: 240 }, (_, index) => ({
+      ...messageFor(first), id: index === 22 ? first.id : 'history-' + index,
+      createdAt: first.createdAt + index, content: 'Cached row ' + index,
+    }));
+    useStore.setState(s => ({
+      messages: { ...s.messages, [target.id]: history }, hasMore: { ...s.hasMore, [target.id]: false },
+    }));
+    trigger().click();
+    await waitFor(() => menu() && input(), 'cached search editor');
+    key(input(), 'Enter');
+    (await waitFor(() => result(first), 'cached search result')).click();
+    const latest = () => [...fixture.querySelectorAll('button')].find((button) => button.textContent.trim() === t('chat.search.latest'));
+    await waitFor(() => !useStore.getState().jumpTo && document.getElementById('msg-first') && latest(), 'cached jump and return control');
+    check(!useStore.getState().searchContext, 'Cached messages stay in the virtualized timeline');
+    if (desktop) key(panel(), 'Escape');
+    await waitFor(() => !panel(), 'close search after cached jump');
+    latest().click();
+    await waitFor(() => {
+      const last = document.getElementById('msg-history-239');
+      const el = last?.closest('.overflow-y-auto');
+      return el && el.scrollHeight - el.scrollTop - el.clientHeight < 5 && !latest();
+    }, 'return to actual bottom');
+    output.textContent += '\nPASS cached search jump, close and return to latest messages';
+
+    if (desktop) {
+      const pins = fixture.querySelector('button[aria-label="' + t('chat.tools.pins') + '"], [role="button"][aria-label="' + t('chat.tools.pins') + '"]');
+      pins.click();
+      const pin = await waitFor(() => [...document.querySelectorAll('[role=dialog] button')].find(b => b.textContent.includes('voice.ogg')), 'file name in pins');
+      check(pin.querySelector('time')?.dateTime === new Date(first.createdAt).toISOString(), 'Pin date');
+      output.textContent += '\nPASS attachment name and date on a pinned message';
+    }
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = 'fail';

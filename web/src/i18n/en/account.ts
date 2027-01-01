@@ -72,6 +72,9 @@ export const account = {
   'account.password.mismatch': 'Passwords do not match',
   'account.password.othersSignOut': 'Other devices are signed out',
 
+  'account.recovery.help': 'If you forget your password, use your nickname and key to sign in again.',
+  'account.recovery.save': 'Save the key in a password manager. You cannot view it again after closing this window.',
+  'account.recovery.replace': 'Creating a new key immediately invalidates the old one.',
   'account.recovery.title': 'Recovery key',
   'account.recovery.exists': 'Created',
   'account.recovery.missing': 'Not created',

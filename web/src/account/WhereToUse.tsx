@@ -78,11 +78,11 @@ function intelMac() {
 /**
  * "Where to use Atrium", in the flow look, shown once after signing up: the desktop app on a computer, the Home Screen
  * on an iPhone, installing on Android, or simply carrying on in the browser.
- * `inWindow`: opened from the rail, where the window's own close is the way out, so no "Stay in browser".
+ * `inWindow`: opened from the header, where the window's own close is the way out, so no "Stay in browser".
  */
 export function WhereToUse({ onDone, platform = detectPlatform(), inWindow = false }: { onDone: () => void; platform?: Platform; inWindow?: boolean }) {
   const step = platform === 'ios' ? <OnIPhone onDone={onDone} /> : platform === 'android' ? <OnAndroid onDone={onDone} /> : <OnComputer onDone={onDone} platform={platform} inWindow={inWindow} />;
-  // After sign-up it's the end of the way in, the scale full; in the rail's window, a step sized to its content.
+  // After sign-up it's the end of the way in, the scale full; in the download window, a step sized to its content.
   return inWindow ? <div className="where-window">{step}</div> : <FlowShell fill={1}>{step}</FlowShell>;
 }
 

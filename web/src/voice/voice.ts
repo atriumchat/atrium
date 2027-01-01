@@ -5,9 +5,10 @@ import { getSessionEpoch, isDmId, onStoreReset, openDm, selectChannel, selfEntry
 import { attempt } from './ConnectionCheck';
 import { playSound } from './sounds';
 import { pauseVideoOffscreen } from './offscreen';
-import { closeCallOutput, openCallOutput } from './output';
+import { closeCallOutput, openCallOutput, monitorCallOutput } from './output';
 import { applyNoise, callCaptureOptions, closeNoise, micTrack, noiseModeChanged, primeNoise } from './noise';
-import { applyVolume, getPreferredDevice } from './devices';
+import { applyVolume, getPreferredDevice, resolveDeviceForCall } from './devices';
+import { requestRoomSwitch } from './roomSwitch';
 import { savePrefs, type VoicePrefs } from '../prefs';
 import { desktop } from '../desktop';
 import { reportJoinFailure, startQualityReports, type QualityReporter } from './report';
@@ -276,6 +277,10 @@ type JoinOptions = { video?: boolean; navigate?: boolean; reconnect?: boolean; r
  * opens it on screen; a reconnect in place leaves the screen alone.
  */
 export async function joinVoice(channelId: string, { video = false, navigate = true, reconnect = false, route }: JoinOptions = {}): Promise<void> {
+  const sharing = get();
+  if (!reconnect && sharing.room && sharing.screenSharing && sharing.voiceChannelId !== channelId) {
+    if (!await requestRoomSwitch(sharing.room, channelId) || get().room !== sharing.room) return;
+  }
   if (isDmId(channelId)) {
     if (navigate) openDm(channelId);
   } else {
@@ -304,7 +309,6 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     // Per-person volume goes up to 200%: only through a GainNode, as HTMLMediaElement.volume caps at 1.
     webAudioMix: audioContext ? { audioContext } : true,
     audioCaptureDefaults: callCaptureOptions(),
-    audioOutput: { deviceId: getPreferredDevice('audiooutput') },
     // Throttled networks and a 1-CPU server: the camera at about 540p / 800 kbps is plenty for faces.
     videoCaptureDefaults: { resolution: VideoPresets.h540.resolution, deviceId: getPreferredDevice('videoinput') },
     publishDefaults: {
@@ -339,6 +343,9 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     })
     .on(RoomEvent.TrackUnmuted, (publication, participant) => {
       if (get().room === room && participant === room.localParticipant && publication.source === Track.Source.Microphone) syncMicOutput();
+    })
+    .on(RoomEvent.ActiveDeviceChanged, (kind) => {
+      if (get().room === room && kind === 'audioinput') syncMicOutput();
     })
     .on(RoomEvent.LocalTrackUnpublished, () => syncLocalMedia(room))
     .on(RoomEvent.ConnectionStateChanged, (state) => {
@@ -381,9 +388,24 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
       await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 750));
       if (!stillJoining()) return;
     }
+    const output = resolveDeviceForCall('audiooutput');
     const { token, url } = route?.grant ?? await api.voiceToken(channelId, abort.signal);
     tokenMs = route?.tokenMs ?? performance.now() - started;
     if (!stillJoining()) return;
+    const sink = await output;
+    if (!stillJoining()) return;
+    if (sink) {
+      // Before connect the SDK does not yet own our AudioContext. Apply the real sink first.
+      const ctx = audioContext as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | undefined;
+      try {
+        if (ctx?.setSinkId) await withDeadline(ctx.setSinkId(sink));
+        if (!stillJoining()) return;
+        await withDeadline(room.switchActiveDevice('audiooutput', sink));
+      } catch {
+        if (stillJoining()) showError(t('voice.err.device'));
+      }
+      if (!stillJoining()) return;
+    }
     const relay = get().serverRelayOnly || (route?.relay ?? get().voicePrefs.relayOnly);
     await withDeadline(room.connect(url, token, relay ? { rtcConfig: { iceTransportPolicy: 'relay' } } : undefined), 15_000);
   } catch (e) {
@@ -431,6 +453,7 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     voiceState: self ? [...s.voiceState.filter((entry) => entry.userId !== self.userId), self] : s.voiceState,
   }));
   reporter = startQualityReports(room, channelId, { started, tokenMs });
+  monitorCallOutput(room);
   pauseVideoOffscreen(room);
   announceVoice(reconnect);
   if (!reconnect) playSound('join');
@@ -536,7 +559,9 @@ export function screenSource(room: Room | null) {
 /** The computer's sound inside your screen share: null when this share carries none, otherwise whether it is on. */
 export function screenAudioOn(room: Room | null) {
   const publication = room?.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
-  return publication?.track ? !publication.isMuted : null;
+  const media = publication?.track?.mediaStreamTrack;
+  if (!media || media.readyState === 'ended') return null;
+  return media.enabled !== false && !publication.isMuted;
 }
 
 export async function setScreenAudio(on: boolean) {

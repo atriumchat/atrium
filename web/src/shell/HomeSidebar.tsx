@@ -113,7 +113,7 @@ export function FeedDm({ dm, big = false }: { dm: Dm; big?: boolean }) {
       after={
         inCall ? (
           <span aria-label={t('shell.home.callActive')}>
-            <CallPill>{callStart ? <CallDuration since={callStart} /> : <PhoneIcon size={12} />}</CallPill>
+            <CallPill>{callStart ? <CallDuration since={callStart} /> : null}</CallPill>
           </span>
         ) : (
           unread > 0 && <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-foreground" />
@@ -192,7 +192,7 @@ export function ConversationRow({ dm, large = false }: { dm: Dm; large?: boolean
         <span className="block truncate text-[16px] font-medium leading-5">{title}</span>
         {subtitle && <span className={`block truncate text-muted ${large ? 'text-[14px]' : 'text-[12px] leading-4'}`}><EmojiText text={subtitle} /></span>}
       </span>
-      {inCall && <PhoneIcon size={16} className="shrink-0 text-success" aria-label={t('shell.home.callActive')} />}
+      {inCall && <PhoneIcon size={16} role="img" className="shrink-0 text-success" aria-label={t('shell.home.callActive')} />}
       {unread > 0 && <Badge count={unread} />}
     </button>
   );

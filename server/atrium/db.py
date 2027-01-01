@@ -279,6 +279,9 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         conn.execute("BEGIN IMMEDIATE")
         init_message_search(conn)
+        if "until_ms" not in {row[1] for row in conn.execute("PRAGMA table_info(channel_mutes)")}:
+            conn.execute("ALTER TABLE channel_mutes ADD COLUMN until_ms INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS mute_expiry ON channel_mutes(until_ms) WHERE until_ms IS NOT NULL")
         if "deleted_at" not in {row[1] for row in conn.execute("PRAGMA table_info(channels)")}:
             # A deleted channel waits in the trash (messages and all) until it is brought back or the week is out.
             conn.execute("ALTER TABLE channels ADD COLUMN deleted_at INTEGER")

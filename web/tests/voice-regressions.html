@@ -387,6 +387,45 @@ try {
     }
   });
 
+  await check('Meter releases its capture on graph failure and resumes without reopening the mic', async () => {
+    let captures = 0, closed = 0, stopped = 0, meter;
+    navigator.mediaDevices.getUserMedia = async () => {
+      captures++;
+      return { getTracks: () => [{ stop() { stopped++; } }], getAudioTracks: () => [] };
+    };
+    window.AudioContext = class extends EventTarget {
+      constructor() { super(); meter = this; }
+      state = 'running';
+      createMediaStreamSource() {
+        if (captures === 1) throw Error('capture ended during setup');
+        return { connect() {}, disconnect() {} };
+      }
+      createAnalyser() { return { getFloatTimeDomainData(array) { array.fill(0); } }; }
+      async resume() { this.state = 'running'; }
+      async close() { closed++; this.state = 'closed'; }
+    };
+    let stop;
+    try {
+      stop = watchMic(() => {});
+      await turn();
+      stop();
+      assert(closed === 1 && stopped === 1, 'failed graph kept audio resources');
+      stop = watchMic(() => {});
+      await turn();
+      meter.state = 'interrupted';
+      meter.dispatchEvent(new Event('statechange'));
+      assert(meter.state === 'running' && captures === 2, 'did not reuse the meter');
+      stop();
+      meter.state = 'suspended';
+      meter.dispatchEvent(new Event('statechange'));
+      assert(meter.state === 'suspended' && closed === 2 && stopped === 2, 'stale listener survived stop');
+    } finally {
+      stop?.();
+      navigator.mediaDevices.getUserMedia = originalGetUserMedia;
+      window.AudioContext = originalAudioContext;
+    }
+  });
+
   function withPublication(source) {
     const media = document.createElement('canvas').captureStream().getVideoTracks()[0];
     const sent = media.clone();

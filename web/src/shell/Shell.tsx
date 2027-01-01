@@ -13,8 +13,6 @@ import { Sidebar } from './Sidebar';
 import { ConversationPanels } from './ServerMembers';
 import { HomeSidebar } from './HomeSidebar';
 import { HomeFilledIcon, HomeIcon } from '../ui/icons';
-import { DownloadRailButton } from './Downloads';
-import { whereToUseNeeded } from '../account/WhereToUse';
 import { UserPanel } from './UserPanel';
 import { HomeContent, homeBadgeCount, serverBadgeCount, ServerContent } from './Content';
 import { MobileShell } from './MobileShell';
@@ -22,7 +20,9 @@ import { CallRinger, IncomingCall } from '../voice/CallPanel';
 import { GroupPicker } from '../people/GroupPicker';
 import { AtriumMark } from '../ui/Logo';
 import { TitleBar } from './TitleBar';
-import { SyncBanner, UpdateBanner } from './UpdateBanner';
+import { DeviceRecovery } from '../voice/Recovery';
+import { isCallBackground } from '../voice/background';
+import { SyncBanner, UpdateNotice } from './UpdateBanner';
 import { InviteBanner, prefetchInvite } from '../people/Invites';
 import { ArtPlayground, Playground } from './Playground';
 import { QuickSwitch, QuickSwitchButton } from './QuickSwitch';
@@ -62,7 +62,7 @@ export function Shell() {
     const timer = setTimeout(() => void firstRunNetCheck(), 1500);
     // The visible avatars already load themselves. Keep speculative reads off the call's critical path.
     const warm = setTimeout(() => {
-      if (document.hidden || useStore.getState().voiceStatus !== 'idle') return;
+      if (isCallBackground() || useStore.getState().voiceStatus !== 'idle') return;
       void warmUpHistory();
       prefetchInvite();
     }, 1200);
@@ -95,6 +95,7 @@ export function Shell() {
     <RoomContext.Provider value={room ?? undefined}>
       {room && <RoomAudioRenderer muted={deafened} />}
       <MessageSearchProvider key={accountId}>
+        {desktop && <TitleBar />}
         {isMobile ? <MobileShell /> : <DesktopShell onQuickSwitch={() => setSwitchOpen(true)} />}
       </MessageSearchProvider>
       {switchOpen && <QuickSwitch onClose={() => setSwitchOpen(false)} />}
@@ -112,29 +113,32 @@ export function Shell() {
 function DesktopShell({ onQuickSwitch }: { onQuickSwitch: () => void }) {
   const mode = useStore((s) => s.mode);
   const playground = usePlayground();
-  // Three panels on black with an 8px gap: the rail, the list with your card at its foot, and the content.
+  // The call dock spans both navigation columns, including when a chat is open.
   // Shared panel corners, no edge line; everything inside is concentric to them.
   const panel = 'overflow-hidden rounded-panel bg-window';
   return (
     <div className="flex h-full gap-2 bg-background p-2 [html[data-desktop]_&]:pt-0">
-      {desktop && <TitleBar />}
-      <ServerRail className={`${panel} w-16 shrink-0 lg:w-[72px]`} onQuickSwitch={onQuickSwitch} />
-      <div className={`${panel} flex w-[304px] shrink-0 lg:w-[320px] flex-col pb-2`}>
-        {/* Both lists stay mounted; switching home ↔ server only shows the other, so nothing reloads. */}
-        <div className={mode === 'home' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-          <HomeSidebar />
-        </div>
-        <div className={mode === 'server' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-          <Sidebar />
-        </div>
-        <SyncBanner />
-        <UpdateBanner />
-        {/* On the home screen (people, not channels): as wide as your card underneath. */}
-        {mode === 'home' && (
-          <div className="shrink-0 px-2">
-            <InviteBanner />
+      <div className="flex w-[clamp(344px,29vw,392px)] shrink-0 flex-col gap-2">
+        <div className="flex min-h-0 flex-1 gap-2">
+          <ServerRail className={`${panel} w-16 shrink-0 overflow-y-auto lg:w-[72px]`} onQuickSwitch={onQuickSwitch} />
+          <div className={`${panel} flex min-w-0 flex-1 flex-col pb-2`}>
+            {/* Both lists stay mounted; switching home ↔ server only shows the other, so nothing reloads. */}
+            <div className={mode === 'home' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <HomeSidebar />
+            </div>
+            <div className={mode === 'server' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+              <Sidebar />
+            </div>
+            <SyncBanner />
+            {!desktop && <UpdateNotice />}
+            <DeviceRecovery />
+            {mode === 'home' && (
+              <div className="shrink-0 px-2">
+                <InviteBanner />
+              </div>
+            )}
           </div>
-        )}
+        </div>
         <UserPanel />
       </div>
       <main className="flex min-w-0 flex-1">
@@ -196,12 +200,6 @@ function ServerRail({ className, onQuickSwitch }: { className: string; onQuickSw
       </RailItem>
       </ServerContext>
       <QuickSwitchButton onPress={onQuickSwitch} />
-      {/* In a browser: get the app, at the foot of the rail as in Discord. */}
-      {whereToUseNeeded() && (
-        <div className="mt-auto pb-3">
-          <DownloadRailButton />
-        </div>
-      )}
     </nav>
   );
 }

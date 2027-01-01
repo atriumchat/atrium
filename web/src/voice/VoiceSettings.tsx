@@ -1,29 +1,44 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Label, Slider, Switch } from '@heroui/react';
-import { watchMic } from './micLevel';
+import { observeMicLevel } from './micLevel';
+import { isCallBackground } from './background';
 import { useStore } from '../store';
 import { setInputVolume, setVoicePrefs } from './voice';
-import { DEFAULT_PREFS, keyLabel, type NoiseMode, type VoicePrefs } from '../prefs';
+import { DEFAULT_PREFS, keyLabel, type NoiseMode } from '../prefs';
 import { getOutputVolume, setOutputVolume } from './devices';
 import { setSoundboard } from './soundboard';
 import { desktop } from '../desktop';
 import { BypassSwitch } from './Bypass';
 import { ConnectionCheck } from './ConnectionCheck';
-import { VoiceDevices } from './VoiceDevices';
+import { VoiceDevices, type TestMeter } from './VoiceDevices';
 import { ChoiceRow, Row, RowFrame, Rows, Secondary } from '../ui/settings';
 import { useT } from '../i18n';
+import { type Profile, profileOf, chooseProfile } from './profiles';
 import { STRONG_ENABLED } from './suppressor';
 
 /** The "Voice" page of the settings, for this device: noise suppression, push-to-talk, the bypass, a check. */
 export function VoiceSettings() {
+  const testMeter = useRef<((db: number) => void) | null>(null);
   const { t } = useT();
   const prefs = useStore((s) => s.voicePrefs);
   const isMobile = useStore((s) => s.isMobile);
 
-  const custom = (
-    <>
-      <SensitivityRow />
-      <NoiseRow />
+  const [output, setOutput] = useState(getOutputVolume);
+  const [reset, setReset] = useState(0);
+  return (
+    <section className="mt-6 grid grid-cols-[minmax(0,1fr)] md:border-t md:border-white/[0.07] md:pt-3 max-md:[&>*]:!px-0">
+      <VoiceDevices
+        testMeter={testMeter}
+        inputVolume={<DeviceVolume label={t('voice.menu.inputVolume')} value={prefs.inputVolume ?? 1} onChange={(v) => void setInputVolume(v)} />}
+        outputVolume={<DeviceVolume label={t('voice.menu.outputVolume')} value={output} onChange={(v) => {
+          setOutput(v);
+          setOutputVolume(v);
+        }} />}
+      />
+      <ProfileRows key={reset}>
+        <SensitivityRow testMeter={testMeter} />
+        <NoiseRow />
+      </ProfileRows>
       {/* In the browser the key only works while Atrium's window is open; the desktop app hears it from anywhere. */}
       <ChoiceRow<'voice' | 'ptt'>
         title={t('voice.settings.mic')}
@@ -45,14 +60,6 @@ export function VoiceSettings() {
         ]}
       />
       {isMobile && prefs.ptt && <KeyRow value={prefs.pttKey} onChange={(pttKey) => setVoicePrefs({ pttKey })} />}
-    </>
-  );
-
-  return (
-    <Rows title={t('voice.settings.title')} className="mt-6">
-      <VoiceDevices />
-      <SpeakerVolume />
-      <ProfileRows>{custom}</ProfileRows>
       <PageHeading>{t('voice.soundboard.label')}</PageHeading>
       <SoundboardVolume />
       <PageHeading>{t('voice.settings.advanced')}</PageHeading>
@@ -60,65 +67,36 @@ export function VoiceSettings() {
         <BypassSwitch />
       </RowFrame>
       <CheckRow />
-      <ResetRow />
-    </Rows>
+      <ResetRow onReset={() => { setOutput(1); setReset((n) => n + 1); }} />
+    </section>
   );
 }
 
 function PageHeading({ children }: { children: ReactNode }) {
-  return <h3 className="pb-2 pt-8 text-[22px] font-light tracking-[-0.3px] max-md:hidden">{children}</h3>;
+  return <h3 className="pb-2 pt-8 text-[22px] font-light tracking-[-0.3px]">{children}</h3>;
 }
 
-/** The two volumes of the call, side by side: how much your microphone is amplified, and how loud everything you hear is. */
-function SpeakerVolume() {
-  const { t } = useT();
-  const [volume, setVolume] = useState(getOutputVolume);
-  const input = useStore((s) => s.voicePrefs.inputVolume ?? 1);
+function DeviceVolume({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
   return (
-    <div className="grid grid-cols-1 gap-4 border-b border-white/[0.07] py-4 max-md:px-4 md:grid-cols-2 md:gap-6">
-      <Slider
-        aria-label={t('voice.menu.inputVolume')}
-        value={input}
-        onChange={(v) => void setInputVolume(Array.isArray(v) ? v[0] : v)}
-        minValue={0}
-        maxValue={2}
-        step={0.01}
-        formatOptions={{ style: 'percent' }}
-        className="thin-slider w-full"
-      >
-        <div className="flex items-baseline justify-between">
-          <Label className="text-[15px] font-medium">{t('voice.menu.inputVolume')}</Label>
-          <Slider.Output className="text-[13px] text-muted" />
-        </div>
-        <Slider.Track>
-          <Slider.Fill />
-          <Slider.Thumb />
-        </Slider.Track>
-      </Slider>
-      <Slider
-        aria-label={t('voice.menu.outputVolume')}
-        value={volume}
-        onChange={(v) => {
-          const next = Array.isArray(v) ? v[0] : v;
-          setVolume(next);
-          setOutputVolume(next);
-        }}
-        minValue={0}
-        maxValue={2}
-        step={0.01}
-        formatOptions={{ style: 'percent' }}
-        className="thin-slider w-full"
-      >
-        <div className="flex items-baseline justify-between">
-          <Label className="text-[15px] font-medium">{t('voice.menu.outputVolume')}</Label>
-          <Slider.Output className="text-[13px] text-muted" />
-        </div>
-        <Slider.Track>
-          <Slider.Fill />
-          <Slider.Thumb />
-        </Slider.Track>
-      </Slider>
-    </div>
+    <Slider
+      aria-label={label}
+      value={value}
+      onChange={(v) => onChange(Array.isArray(v) ? v[0] : v)}
+      minValue={0}
+      maxValue={2}
+      step={0.01}
+      formatOptions={{ style: 'percent' }}
+      className="thin-slider w-full min-w-0 gap-1"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <Label className="text-[15px] font-medium">{label}</Label>
+        <Slider.Output className="shrink-0 text-[13px] tabular-nums text-muted" />
+      </div>
+      <Slider.Track>
+        <Slider.Fill className="bg-accent!" />
+        <Slider.Thumb />
+      </Slider.Track>
+    </Slider>
   );
 }
 
@@ -150,17 +128,9 @@ function SoundboardVolume() {
   );
 }
 
-type Profile = 'isolation' | 'studio' | 'custom';
-
-const profileOf = (p: VoicePrefs): Profile =>
-  p.noise === 'rnnoise' && p.autoSensitivity ? 'isolation' : p.noise === 'off' && !p.autoSensitivity && p.sensitivity <= -100 && !p.ptt ? 'studio' : 'custom';
-
-/**
- * Discord's "Input profile": voice isolation (strong suppression, automatic sensitivity), studio (nothing touches the
- * microphone) and custom, which shows the knobs: sensitivity, noise suppression and how the microphone opens.
- */
 function ProfileRows({ children }: { children: ReactNode }) {
   const { t } = useT();
+  const group = useId();
   const [profile, setProfile] = useState(() => profileOf(useStore.getState().voicePrefs));
   const options: [Profile, string, string][] = [
     ['isolation', t('voice.profile.isolation'), t('voice.profile.isolationHint')],
@@ -169,32 +139,23 @@ function ProfileRows({ children }: { children: ReactNode }) {
   ];
   const choose = (next: Profile) => {
     setProfile(next);
-    const { noise } = useStore.getState().voicePrefs;
-    if (next === 'isolation') void setVoicePrefs({ noise: 'rnnoise', autoSensitivity: true, ptt: false });
-    else if (next === 'studio') void setVoicePrefs({ noise: 'off', autoSensitivity: false, sensitivity: -100, inputVolume: 1, ptt: false });
-    else void setVoicePrefs({ noise: noise === 'off' || noise === 'rnnoise' ? 'browser' : noise, autoSensitivity: false });
+    chooseProfile(next);
   };
   return (
     <>
       <PageHeading>{t('voice.profile.title')}</PageHeading>
       <div role="radiogroup" aria-label={t('voice.profile.title')} className="flex flex-col gap-1 border-b border-white/[0.07] pb-4 max-md:px-4">
         {options.map(([id, name, hint]) => (
-          <button
-            key={id}
-            type="button"
-            role="radio"
-            aria-checked={profile === id}
-            onClick={() => choose(id)}
-            className="flex items-start gap-3 rounded-row py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            <span className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border ${profile === id ? 'border-foreground' : 'border-white/25'}`}>
+          <label key={id} className="flex cursor-pointer items-start gap-3 rounded-full py-2 text-left has-focus-visible:ring-2 has-focus-visible:ring-focus">
+            <input type="radio" name={group} value={id} checked={profile === id} onChange={() => choose(id)} className="sr-only" />
+            <span aria-hidden="true" className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full border ${profile === id ? 'border-foreground' : 'border-white/25'}`}>
               {profile === id && <span className="size-2.5 rounded-full bg-foreground" />}
             </span>
             <span className="min-w-0">
               <span className="block text-[15px]">{name}</span>
               <span className="block text-[13px] text-muted">{hint}</span>
             </span>
-          </button>
+          </label>
         ))}
       </div>
       {profile === 'custom' && children}
@@ -202,7 +163,7 @@ function ProfileRows({ children }: { children: ReactNode }) {
   );
 }
 
-function ResetRow() {
+function ResetRow({ onReset }: { onReset: () => void }) {
   const { t } = useT();
   return (
     <Row title={t('voice.settings.reset')}>
@@ -210,6 +171,7 @@ function ResetRow() {
         onPress={() => {
           void setVoicePrefs({ ...DEFAULT_PREFS });
           setOutputVolume(1);
+          onReset();
         }}
         className="text-danger"
       >
@@ -224,12 +186,13 @@ function ResetRow() {
  * push-to-talk there: without a keyboard it's a computer's setting.
  */
 export function CallsGroup({ className = '' }: { className?: string }) {
+  const testMeter = useRef<((db: number) => void) | null>(null);
   const { t } = useT();
   return (
     <Rows title={t('voice.settings.calls')} className={className}>
-      <VoiceDevices />
+      <VoiceDevices testMeter={testMeter} />
       <NoiseRow />
-      <SensitivityRow />
+      <SensitivityRow testMeter={testMeter} />
       <RowFrame>
         <BypassSwitch />
       </RowFrame>
@@ -243,14 +206,29 @@ export function CallsGroup({ className = '' }: { className?: string }) {
  * of the threshold dim, right of it brighter, your voice filling it live; the handle sets the threshold, a bubble over
  * it says how many dB. The switch lets the app follow the room's noise itself, and then there is only the meter.
  */
-function SensitivityRow() {
+function SensitivityRow({ testMeter }: { testMeter: TestMeter }) {
   const { t } = useT();
   const auto = useStore((s) => s.voicePrefs.autoSensitivity);
   const threshold = useStore((s) => s.voicePrefs.sensitivity);
   const [db, setDb] = useState(-100);
   const [dragging, setDragging] = useState(false);
   const bar = useRef<HTMLDivElement>(null);
-  useEffect(() => watchMic(setDb), []);
+  const inCall = useStore((s) => s.voiceStatus !== 'idle');
+  useEffect(() => {
+    // Listen only to an existing gate or to the explicit, private microphone test.
+    let last = -Infinity;
+    const show = (next: number) => {
+      if (isCallBackground()) return;
+      const now = performance.now();
+      if (now - last < 100 && next > -100) return;
+      last = now;
+      setDb(Math.round(next));
+    };
+    setDb(-100);
+    if (inCall) return observeMicLevel(show);
+    testMeter.current = show;
+    return () => { testMeter.current = null; };
+  }, [testMeter, inCall]);
   const level = Math.max(0, Math.min(100, db + 100));
   const at = Math.max(0, Math.min(100, threshold + 100));
 
@@ -264,6 +242,7 @@ function SensitivityRow() {
   return (
     <RowFrame>
       <div className="flex w-full flex-col gap-4">
+        {!inCall && <p className="text-[13px] text-muted">{t('voice.micTest.threshold')}</p>}
         <Switch className="w-full" isSelected={auto} onChange={(value) => void setVoicePrefs({ autoSensitivity: value })}>
           <Switch.Content className="flex w-full items-center justify-between gap-3">
             <Label className="text-[14px] font-medium max-md:text-[16px] max-md:font-normal">{t('voice.sens.title')}</Label>

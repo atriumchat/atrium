@@ -12,7 +12,7 @@ import { Text } from '../../src/text';
 import { colors } from '../../src/theme';
 import { Avatar } from '../../src/components/Avatar';
 import { Press, tap } from '../../src/components/ui';
-import { BubbleIcon, CheckIcon, ChevronRightIcon, PhoneIcon, UserPlusIcon } from '../../src/icons';
+import { BubbleIcon, CheckIcon, ChevronRightIcon, ClockIcon, PhoneIcon, UserCheckIcon, UserPlusIcon } from '../../src/icons';
 import { dateOnly } from '../../src/format';
 import { openChat, openRoom } from '../../src/nav';
 import type { Friend } from '../../src/protocol';
@@ -178,7 +178,7 @@ function FriendTile({ userId, name, disabled }: { userId: string; name: string; 
     ActionSheetIOS.showActionSheetWithOptions({ title, options: [action, t('common.cancel')], destructiveButtonIndex: 0, cancelButtonIndex: 1, userInterfaceStyle: 'dark' }, (i) => { if (i === 0) void run(() => api.removeFriend(userId)); });
   }
   if (status === 'incoming') return <Tile label={t('people.friends.accept')} accent busy={busy} disabled={disabled} onPress={() => void run(() => api.acceptFriend(userId))}>{(c) => <CheckIcon size={22} color={c} />}</Tile>;
-  if (status === 'friend') return <Tile label={t('m.isFriend')} busy={busy} disabled={disabled} onPress={() => undo(t('m.removeFriendTitle', { name }), t('people.profile.removeFriend'))}>{(c) => <CheckIcon size={22} color={c} />}</Tile>;
-  if (status === 'outgoing') return <Tile label={t('m.requestSent')} busy={busy} disabled={disabled} onPress={() => undo(t('m.cancelRequestTitle', { name }), t('people.friends.cancelRequest'))}>{(c) => <UserPlusIcon size={22} color={c} />}</Tile>;
+  if (status === 'friend') return <Tile label={t('m.isFriend')} busy={busy} disabled={disabled} onPress={() => undo(t('m.removeFriendTitle', { name }), t('people.profile.removeFriend'))}>{(c) => <UserCheckIcon size={22} color={c} />}</Tile>;
+  if (status === 'outgoing') return <Tile label={t('m.requestSent')} busy={busy} disabled={disabled} onPress={() => undo(t('m.cancelRequestTitle', { name }), t('people.friends.cancelRequest'))}>{(c) => <ClockIcon size={22} color={c} />}</Tile>;
   return <Tile label={t('m.add')} busy={busy} disabled={disabled} onPress={() => void run(() => api.addFriend(name))}>{(c) => <UserPlusIcon size={22} color={c} />}</Tile>;
 }

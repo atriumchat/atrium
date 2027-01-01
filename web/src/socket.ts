@@ -1,10 +1,10 @@
 import { io, type Socket } from 'socket.io-client';
-import type { CallState, Channel, CustomEmoji, Message, MyStatus, Permission, Reaction, Role, Sticker, User, VoiceEntry, Category } from './types';
+import type { CallState, ChannelMutes, Channel, CustomEmoji, Message, MyStatus, Permission, Reaction, Role, Sticker, User, VoiceEntry, Category } from './types';
 import { api, ApiError, setToken } from './api';
 import { desktop } from './desktop';
 import { errorText, t } from './i18n';
 import {
-  applyUnreadMarker, forgetUnreadMarker, addUser,
+  applyUnreadMarker, forgetUnreadMarker, addUser, channelMuted, channelMuteState,
   getSessionEpoch,
   initStore,
   dmTitle,
@@ -246,6 +246,15 @@ export function switchToken(token: string) {
   connectSocket(token, unauthorized);
 }
 
+/** Mute suppresses both sounds. Read state and visual mentions are handled separately. */
+export function messageSound(message: Message, isOpen: boolean, hidden = document.hidden) {
+  const state = useStore.getState();
+  const me = state.me?.id;
+  if (!me || state.myStatus === 'dnd' || message.userId === me || (isOpen && !hidden)) return null;
+  if (!message.dm && channelMuted(message.channelId, state)) return null;
+  return message.mentionsAll || message.mentions?.includes(me) ? 'mention' : 'message';
+}
+
 export function connectSocket(token: string, onUnauthorized: () => void) {
   unauthorized = onUnauthorized;
   // Starts watching calls for the sounds to preload; only the first connect actually registers it.
@@ -311,7 +320,8 @@ export function connectSocket(token: string, onUnauthorized: () => void) {
   socket.on('me:access', ({ permissions, canManageChannels }: { permissions: Permission[]; canManageChannels: boolean }) =>
     useStore.setState({ permissions, canManageChannels }),
   );
-  socket.on('channels:muted', (mutedChannels: string[]) => useStore.setState({ mutedChannels }));
+  socket.on('channels:muted', (mutedChannels: string[], timing?: Omit<ChannelMutes, 'mutedChannels'>) =>
+    useStore.setState(channelMuteState({ mutedChannels, ...timing })));
   socket.on('user:new', (user: User) => addUser(user));
   socket.on('user:updated', (user: User) => {
     addUser(user);
@@ -348,10 +358,8 @@ export function connectSocket(token: string, onUnauthorized: () => void) {
     receiveMessage(message);
     if (isOpen && message.userId !== me?.id && pageActive()) sendRead(message.channelId, message.createdAt);
     const quiet = useStore.getState().myStatus === 'dnd';
-    if (!quiet && message.userId !== me?.id && (document.hidden || !isOpen)) {
-      const mentioned = message.mentionsAll || (!!me && !!message.mentions?.includes(me.id));
-      playSound(mentioned ? 'mention' : 'message');
-    }
+    const sound = messageSound(message, isOpen);
+    if (sound) playSound(sound);
     // Desktop app, window in the background: a system notification for personal messages (not channel chatter).
     if (!quiet && desktop && message.dm && message.userId !== me?.id && (document.hidden || !document.hasFocus())) {
       const s = useStore.getState();

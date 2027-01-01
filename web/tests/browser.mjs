@@ -13,8 +13,9 @@ const fixture = new Map([
 const app = 'http://127.0.0.1:18010';
 const server = await createServer({
   root: resolve('web'), configFile: resolve('web/vite.config.ts'), logLevel: 'error',
-  cacheDir: resolve('node_modules/.vite-checks'),
-  optimizeDeps: { entries: ['index.html', 'tests/*.html'] },
+  cacheDir: resolve(rtc ? 'node_modules/.vite-rtc' : 'node_modules/.vite-browser'),
+  // regressions.html imports two virtual modules that only exist after the dev server starts.
+  optimizeDeps: { entries: ['index.html', 'tests/*-regressions.html'] },
   plugins: [{
     name: 'atrium-test-modules', enforce: 'pre',
     resolveId(id) { if (fixture.has(id)) return resolve('web' + id); },
@@ -37,14 +38,25 @@ try {
     await testCall(base, app);
   } else {
     browser = await chromium.launch({ channel: process.env.ATRIUM_CHROME, args: ['--autoplay-policy=no-user-gesture-required'] });
-    for (const [file, reduced, width = 1280] of [
+    for (const [file, reduced, width = 1280, platform] of [
       ['regressions'], ['chat-regressions'], ['chat-regressions', true],
-      ['voice-regressions'], ['quick-switch-regressions'], ['quick-switch-regressions', true],
-      ['layout-regressions'], ['layout-regressions', false, 320],
+      ['device-regressions'], ['device-regressions', false, 320], ['performance-regressions'], ['voice-regressions'], ['quick-switch-regressions'], ['quick-switch-regressions', true],
+      ['layout-regressions'], ['layout-regressions', false, 320], ['layout-regressions', false, 1280, 'darwin'],
       ['message-search-regressions'], ['message-search-regressions', false, 390],
     ]) {
-      console.log(file, width, reduced ? 'reduced-motion' : '');
+      console.log(file, width, platform ?? 'web', reduced ? 'reduced-motion' : '');
       const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: reduced ? 'reduce' : 'no-preference' });
+      if (platform) await page.addInitScript((platform) => {
+        window.installs = 0;
+        window.atriumDesktop = {
+          platform, onOpenConversation() {}, setBadge() {}, callHandled() {}, incomingCall() {},
+          update: {
+            get: async () => ({ status: 'ready', current: '1.0', version: '2.0' }),
+            onChange() {},
+            async install() { window.installs++; },
+          },
+        };
+      }, platform);
       page.setDefaultTimeout(30_000);
       const issues = [];
       page.on('pageerror', e => issues.push(e.message));

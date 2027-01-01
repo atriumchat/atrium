@@ -51,7 +51,7 @@ export function QuickSwitch({ onClose }: { onClose: () => void }) {
         id: channel.id,
         key: `channel:${channel.id}`,
         title: channel.name,
-        description: [t(voice ? 'shell.switch.voice' : 'shell.switch.channel'), categories.find((c) => c.id === channel.categoryId)?.name].filter(Boolean).join(' · '),
+        description: [t(voice ? 'shell.switch.voice' : 'shell.switch.channel'), channel.private && t('shell.private'), categories.find((c) => c.id === channel.categoryId)?.name].filter(Boolean).join(' · '),
         icon: <Icon size={19} className="text-muted" />,
       };
     }),

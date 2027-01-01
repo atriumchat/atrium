@@ -1,12 +1,13 @@
+import { isCallBackground, watchCallBackground } from './background';
 import { api } from '../api';
 import { t } from '../i18n';
 import { playSoundboard, stopSoundboard } from '../socket';
-import { getSessionEpoch, saveSoundboard, showError, useStore, voiceMembers, type SoundboardSettings } from '../store';
+import { getSessionEpoch, saveSoundboard, showError, useStore, type SoundboardSettings } from '../store';
 import type { Sound, SoundPatch } from '../types';
 import { getPreferredDevice } from './devices';
 
 /*
- * The soundboard: your clips (api.sounds) and everyone's in the call (api.roomSounds). Short clips are decoded into
+ * The soundboard: short clips are decoded on demand into
  * AudioBuffers and played through one shared AudioContext; long ones stream through an <audio> element and are never
  * decoded or preloaded. The sender doesn't play locally: it hears its own clip through the server's sound:played
  * broadcast, like everyone else, so playSound only asks the server.
@@ -18,7 +19,7 @@ const set = useStore.setState;
 /** The picked file: bigger than this the server won't take it (it keeps the first 4 minutes, compressed). */
 const MAX_SOUND_BYTES = 50 * 1024 * 1024;
 export const MIN_SOUND_SEGMENT_MS = 500;
-/** Clips longer than this stream; short ones and old ones with no length (0) are decoded and preloaded. */
+/** Clips longer than this stream; short clips are decoded on first playback. */
 const LONG_LIMIT_MS = 10_000;
 /** Whatever a file says, a streamed clip is cut off here (the server already trims it to 4 minutes). */
 const MAX_LONG_SECONDS = 240;
@@ -26,10 +27,10 @@ const MAX_LONG_SECONDS = 240;
 const PLAY_DEADLINE = 3000;
 /** How long your own clip counts as playing when its length is unknown (sounds from before lengths were kept). */
 const MY_PLAY_FALLBACK = 1500;
-const PRELOAD_DEBOUNCE = 400;
-const PRELOAD_CONCURRENCY = 4;
 const MAX_PLAYING = 3;
-const BUFFER_LIMIT = 150;
+// 10 s of stereo at 48 kHz takes 3.66 MiB of PCM, irrespective of its compressed size.
+const CACHE_BYTES = 16 * 1024 * 1024;
+const BACKGROUND_BYTES = 4 * 1024 * 1024;
 
 /** What the server sends everyone in a call when a clip plays. */
 export type SoundPlayedEvent = {
@@ -92,8 +93,7 @@ async function applySink(context: AudioContext) {
   }
 }
 
-// Decoded clips by url, least recently dropped first (the same url plays from cache forever). Long clips never land
-// here: they stream, so minutes of music cost no memory.
+// Only short decoded clips enter this cache. Longer clips stream separately.
 const buffers = new Map<string, AudioBuffer>();
 
 function cachedBuffer(url: string): AudioBuffer | undefined {
@@ -107,14 +107,22 @@ function cachedBuffer(url: string): AudioBuffer | undefined {
 function rememberBuffer(url: string, buffer: AudioBuffer) {
   buffers.delete(url);
   buffers.set(url, buffer);
-  while (buffers.size > BUFFER_LIMIT) {
-    const oldest = buffers.keys().next().value;
-    if (oldest === undefined) break;
-    buffers.delete(oldest);
+  trimBuffers(isCallBackground() ? BACKGROUND_BYTES : CACHE_BYTES);
+}
+
+// Removing an LRU reference does not interrupt an already playing AudioBufferSourceNode.
+function trimBuffers(limit: number) {
+  const bytes = (b: AudioBuffer) => b.length * b.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
+  let total = 0;
+  for (const b of buffers.values()) total += bytes(b);
+  for (const [url, buffer] of buffers) {
+    if (total <= limit && buffers.size <= 48) break;
+    buffers.delete(url);
+    total -= bytes(buffer);
   }
 }
 
-// A url already on its way is decoded once: preloading and a play may ask for the same clip at the same time.
+// A url already on its way is decoded once: a preview and a play may ask for the same clip at the same time.
 const loading = new Map<string, Promise<AudioBuffer | null>>();
 
 function loadBuffer(url: string): Promise<AudioBuffer | null> {
@@ -122,17 +130,23 @@ function loadBuffer(url: string): Promise<AudioBuffer | null> {
   if (cached) return Promise.resolve(cached);
   let pending = loading.get(url);
   if (!pending) {
-    pending = decodeUrl(url);
+    pending = decodeUrl(url, cacheGeneration);
     loading.set(url, pending);
-    void pending.finally(() => loading.delete(url));
+    void pending.finally(() => { if (loading.get(url) === pending) loading.delete(url); });
   }
   return pending;
 }
 
-async function decodeUrl(url: string): Promise<AudioBuffer | null> {
+let cacheGeneration = 0;
+
+async function decodeUrl(url: string, generation: number): Promise<AudioBuffer | null> {
   try {
     const res = await fetch(url);
-    const buffer = await audioCtx().decodeAudioData(await res.arrayBuffer());
+    if (res.ok === false || generation !== cacheGeneration) return null;
+    const bytes = await res.arrayBuffer();
+    if (generation !== cacheGeneration) return null;
+    const buffer = await audioCtx().decodeAudioData(bytes);
+    if (generation !== cacheGeneration) return null;
     rememberBuffer(url, buffer);
     return buffer;
   } catch {
@@ -700,76 +714,32 @@ export function onSoundStopped(event: SoundStoppedEvent) {
   if (get().me?.id === event.userId) set({ myPlaying: null });
 }
 
-/*
- * Preloading: while in a call, fetch and decode everyone's short clips so the first play is instant; long ones are
- * left alone. Tracked per call — a new call (or leaving one) forgets who was loaded, while the decoded buffers stay
- * in the LRU above.
- */
-let callId: string | null = null;
-const loadedUsers = new Set<string>();
-let preloadTimer: ReturnType<typeof setTimeout> | null = null;
-
-function trackCall() {
-  const { voiceChannelId, voiceStatus, voiceState } = get();
-  if (!voiceChannelId || voiceStatus !== 'connected') {
-    if (!callId) return;
-    callId = null;
-    // Out of the call: whatever of it was still sounding (a minute of someone's music) ends with it.
-    stopCallSounds();
-    stopPreview();
-    loadedUsers.clear();
-    if (preloadTimer) clearTimeout(preloadTimer);
-    preloadTimer = null;
-    return;
-  }
-  if (voiceChannelId !== callId) {
-    const switched = callId !== null;
-    callId = voiceChannelId;
-    if (switched) {
-      stopCallSounds();
-      stopPreview();
-    }
-    loadedUsers.clear();
-    void loadMySounds();
-  }
-  const members = voiceMembers(voiceState, voiceChannelId);
-  if (members.every((e) => loadedUsers.has(e.userId))) return;
-  for (const e of members) loadedUsers.add(e.userId);
-  if (preloadTimer) clearTimeout(preloadTimer);
-  preloadTimer = setTimeout(() => {
-    preloadTimer = null;
-    void preloadCall(voiceChannelId);
-  }, PRELOAD_DEBOUNCE);
-}
-
-async function preloadCall(channelId: string) {
-  let sounds: Sound[];
-  try {
-    sounds = await api.roomSounds(channelId);
-  } catch {
-    return;
-  }
-  const queue = sounds.filter((s) => !isLong(s.durationMs) && !buffers.has(s.url));
-  await Promise.all(
-    Array.from({ length: PRELOAD_CONCURRENCY }, async () => {
-      while (queue.length) {
-        const sound = queue.shift();
-        if (sound) await loadBuffer(sound.url);
-      }
-    }),
-  );
-}
-
+// Joining a call must never start decoding an entire room's sound library. A clip is
+// fetched only on preview/play. Drop decoded data on leave, account changes and hide.
 let started = false;
 
-/** Start watching the store for calls to preload their sounds. Called once, from socket.ts. */
 export function initSoundboard() {
   if (started) return;
   started = true;
-  useStore.subscribe(trackCall);
-  // Deafening silences the soundboard at once, the way muting it does in setSoundboard.
+  watchCallBackground(() => {
+    if (isCallBackground()) trimBuffers(BACKGROUND_BYTES);
+  });
   useStore.subscribe((s, prev) => {
-    if (s.me?.id !== prev.me?.id) stopPreview();
-    if (!prev.deafened && s.deafened) stopCallSounds({ clearOwn: false });
+    const switched = s.me?.id !== prev.me?.id;
+    const left = prev.voiceStatus === 'connected' &&
+      (s.voiceStatus !== 'connected' || s.voiceChannelId !== prev.voiceChannelId);
+    if (switched || left) {
+      cacheGeneration++;
+      buffers.clear();
+      loading.clear();
+      latestPlay.clear();
+      stopCallSounds();
+      stopPreview();
+    } else if (!prev.deafened && s.deafened) {
+      stopCallSounds({ clearOwn: false });
+    }
+    if (s.voiceStatus === 'connected' && (prev.voiceStatus !== 'connected' || s.voiceChannelId !== prev.voiceChannelId)) {
+      void loadMySounds();
+    }
   });
 }

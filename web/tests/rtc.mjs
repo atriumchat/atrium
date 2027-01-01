@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
 import { probe, validate } from './probe.mjs';
+import { checkPlayback, checkHiddenVideo } from './pressure.mjs';
 import { testDelivery } from './sync.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -82,13 +83,20 @@ export async function testCall(base, app) {
       '--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream',
       '--use-file-for-fake-audio-capture='+join(dir,'probe.wav'),'--autoplay-policy=no-user-gesture-required','--disable-background-networking']});
     const errors=[];
-    const pages=await Promise.all(tokens.map(async token=>{
+    const pages=await Promise.all(tokens.map(async (token,index)=>{
       const page=await browser.newPage();
       page.on('pageerror',e=>errors.push(e.message));
       await page.addInitScript(t=>{
         localStorage.setItem('hangout_token',t);
         localStorage.setItem('atrium_net_checked',String(Date.now()));
       },token);
+      // Only the receiver emulates the Electron shell. The call and media are real.
+      if (index===1) await page.addInitScript(()=>{
+        window.atriumDesktop={
+          platform:'darwin', onWindowHidden(fn){window.simulateHidden=fn;},
+          setBadge(){}, onOpenConversation(){}, incomingCall(){}, callHandled(){}, notify(){},
+        };
+      });
       await page.goto(base);
       await page.evaluate(async()=>{
         const store=(await import('/src/store/index.ts')).useStore;
@@ -147,6 +155,7 @@ export async function testCall(base, app) {
     verifyGuard(42);
     console.log('PASS maintenance check permits idle SFU and defers during calls');
     console.log('PASS',count,'clients receiving all other microphones');
+    await checkPlayback(a,count-1);
     if (process.env.ATRIUM_CHAOS) {
       const started=Date.now();
       await stop(lk);
@@ -191,8 +200,10 @@ export async function testCall(base, app) {
     await expectSignals(b,count-2);
     assert.deepEqual(await a.evaluate(()=>[get().voiceStatus,get().muted,input.readyState]),['idle',true,'ended']);
     console.log('PASS mute rejection stops capture and transmission');
-    await a.evaluate(async()=>{await voice.joinVoice(channel);await voice.toggleCamera();});
+    await a.evaluate(async()=>{await voice.joinVoice(channel);if(get().muted) await voice.toggleMute();await voice.toggleCamera();});
     await b.waitForFunction(id=>get().room.remoteParticipants.get(id)?.getTrackPublication('camera')?.track,admin.user.id);
+    await audible();
+    await checkHiddenVideo(b,admin.user.id,count-1);
     await a.evaluate(async()=>{
       const local=get().room.localParticipant;
       window.camera=local.getTrackPublication('camera').track.mediaStreamTrack;

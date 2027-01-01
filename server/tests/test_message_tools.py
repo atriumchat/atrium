@@ -30,3 +30,45 @@ def test_pin_and_manual_unread(server):
     assert client.post("/api/messages/c/unread", headers=reader).status_code == 404
     db.execute("DELETE FROM messages WHERE id='b'")
     assert client.get(pins, headers=admin).json() == []
+
+
+def test_channel_mute_bootstrap_expiry_and_compatibility(server, monkeypatch):
+    import asyncio
+    from atrium import channels
+
+    client, people, emits = server
+    room = make_channel(client, people["admin"], "quiet")["id"]
+    headers = bearer(people["alice"])
+    endpoint = f"/api/channels/{room}/mute"
+    now = db.now_ms()
+    monkeypatch.setattr(channels, "now_ms", lambda: now)
+
+    def bootstrap():
+        return client.get("/api/bootstrap", headers=headers).json()
+
+    # Pre-upgrade clients expect an array. A permanent mute can then be made temporary.
+    assert client.put(endpoint, headers=headers, json={"muted": True}).json() == [room]
+    assert bootstrap()["mutedUntil"] == {}
+    assert client.put(endpoint, headers=headers, json={"muted": True, "minutes": -1}).status_code == 422
+    state = client.put(endpoint + "?details=1", headers=headers, json={"muted": True, "minutes": 15}).json()
+    assert state == {"mutedChannels": [room], "muteTime": now, "mutedUntil": {room: now + 900_000}}
+    assert emits.to_user("channels:muted", uid(people, "alice"))[-1] == ([room], {"mutedUntil": state["mutedUntil"], "muteTime": now})
+    assert not emits.to_user("channels:muted", uid(people, "bob"))
+    db.init_db()
+    now += 899_999
+    assert bootstrap()["mutedUntil"] == state["mutedUntil"]
+    # Reconnect at the boundary, before the background sweep has had a chance to run.
+    now += 1
+    assert bootstrap()["mutedChannels"] == []
+    asyncio.run(channels.expire_mutes())
+    assert emits.to_user("channels:muted", uid(people, "alice"))[-1][0] == []
+    assert not db.query("SELECT * FROM channel_mutes WHERE channel_id=?", (room,))
+
+    client.put(endpoint, headers=headers, json={"muted": True, "minutes": 15}).raise_for_status()
+    client.put(endpoint, headers=headers, json={"muted": True}).raise_for_status()
+    now += 1_000_000
+    asyncio.run(channels.expire_mutes())
+    assert bootstrap()["mutedChannels"] == [room] and bootstrap()["mutedUntil"] == {}
+    assert client.put(endpoint, headers=headers, json={"muted": False}).json() == []
+    private = make_channel(client, people["admin"], "secret", private=True)["id"]
+    assert client.put(f"/api/channels/{private}/mute", headers=headers, json={"muted": True, "minutes": 60}).status_code == 404

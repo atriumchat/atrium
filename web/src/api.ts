@@ -1,6 +1,6 @@
 import { errorText, t, type Params } from './i18n';
 import type { CustomEmoji, Sticker } from './types';
-import type { Bootstrap, Channel, ChannelAccess, DeletedChannel, Dm, Friend, InboxItem, Message, MyInvite, MyStatus, Permission, Role, Session, Sound, SoundPatch, Upload, User, Category, DiscordPreview, EarlyAccess } from './types';
+import type { Bootstrap, ChannelMutes, Channel, ChannelAccess, DeletedChannel, Dm, Friend, InboxItem, Message, MyInvite, MyStatus, Permission, Role, Session, Sound, SoundPatch, Upload, User, Category, DiscordPreview, EarlyAccess } from './types';
 
 type ServerInfo = { serverName: string; serverIcon: string | null };
 type RoleIn = { name: string; color: string | null; permissions: Permission[] };
@@ -139,8 +139,10 @@ export const api = {
   renameChannel: (id: string, name: string) =>
     request<Channel[]>(`/api/channels/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   reorderChannels: (ids: string[]) => request<Channel[]>('/api/channels/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
-  muteChannel: (id: string, muted: boolean) =>
-    request<string[]>(`/api/channels/${id}/mute`, { method: 'PUT', body: JSON.stringify({ muted }) }),
+  muteChannel: (id: string, muted: boolean, minutes?: number) =>
+    request<ChannelMutes | string[]>(`/api/channels/${id}/mute?details=1`, {
+      method: 'PUT', body: JSON.stringify({ muted, minutes }), signal: AbortSignal.timeout(10_000),
+    }),
   deletedChannels: () => request<DeletedChannel[]>('/api/channels/deleted'),
   restoreChannel: (id: string) => request<Channel[]>(`/api/channels/${id}/restore`, { method: 'POST' }),
   deleteChannel: (id: string) => request<Channel[]>(`/api/channels/${id}`, { method: 'DELETE' }),

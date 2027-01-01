@@ -14,7 +14,7 @@ import { Text, TextInput, type TextInputRef } from '../text';
 import { colors } from '../theme';
 import { Avatar } from '../components/Avatar';
 import { RoundButton } from '../components/ui';
-import { ArrowUpIcon, AtIcon, PaperclipIcon, PlusIcon, ReplyIcon, PencilIcon, XIcon } from '../icons';
+import { ArrowUpIcon, AtIcon, CheckIcon, DocumentIcon, PaperclipIcon, PencilIcon, ReplyIcon, XIcon } from '../icons';
 import { fileSize, mentionsToNames, namesToMentions, plainText } from '../format';
 import type { Message, Upload, User } from '../protocol';
 
@@ -142,7 +142,7 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
         </Animated.View>
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
-        <RoundButton label={t('chat.attachFile')} onPress={attach} disabled={!!editing} style={{ marginBottom: 4 }}>{(c) => <PlusIcon size={20} color={c} strokeWidth={2.5} />}</RoundButton>
+        <RoundButton label={t('chat.attachFile')} onPress={attach} disabled={!!editing} style={{ marginBottom: 4 }}>{(c) => <PaperclipIcon size={20} color={c} />}</RoundButton>
         <View style={{ flex: 1, minWidth: 0, minHeight: 48, justifyContent: 'center', borderRadius: 24, backgroundColor: colors.graphite, paddingHorizontal: 20 }}>
           {replyTo || editing ? (
             <Animated.View entering={appear} exiting={vanish} style={{ marginHorizontal: -8, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.06)', paddingVertical: 6, paddingLeft: 12, paddingRight: 6 }}>
@@ -150,7 +150,7 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
               <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, color: colors.muted }}>
                 {editing ? t('chat.editMessage') : <>{t('chat.replyTo')} <Text style={{ fontWeight: '500', color: '#fff' }}>{users[replyTo!.userId]?.name ?? '…'}</Text>: {plainText(replyTo!.content, users) || t('chat.attachmentLower')}</>}
               </Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t('chat.cancelReply')} hitSlop={8} onPress={() => { setReplyTo(null); if (editing) { setEditing(null); setText(''); } }} style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}><XIcon size={14} color={colors.muted} strokeWidth={2.5} /></Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel={editing ? t('m.cancelEdit') : t('chat.cancelReply')} hitSlop={8} onPress={() => { setReplyTo(null); if (editing) { setEditing(null); setText(''); } }} style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }}><XIcon size={14} color={colors.muted} strokeWidth={2.5} /></Pressable>
             </Animated.View>
           ) : null}
           {pending.length > 0 ? (
@@ -159,7 +159,7 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
                 <View key={p.key} style={[{ overflow: 'hidden', backgroundColor: colors.window }, p.preview ? { width: 96, height: 96, borderRadius: 14 } : { width: 176, height: 96, borderRadius: 18, justifyContent: 'center', gap: 4, paddingHorizontal: 12 }]}>
                   {p.preview ? <Image source={{ uri: p.preview }} contentFit="cover" style={{ width: '100%', height: '100%', opacity: p.upload ? 1 : 0.5 }} /> : (
                     <>
-                      <PaperclipIcon size={18} color={colors.muted} />
+                      <DocumentIcon size={18} color={colors.muted} />
                       <Text numberOfLines={1} style={{ fontSize: 14 }}>{p.name}</Text>
                       <Text style={{ fontSize: 13, color: colors.faint }}>{fileSize(p.size)}</Text>
                     </>
@@ -181,7 +181,14 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
             style={{ maxHeight: 220, minHeight: 48, paddingTop: 13, paddingBottom: 13, fontSize: 17, lineHeight: 22, color: '#fff' }}
           />
         </View>
-        <RoundButton tone={canSend ? 'accent' : 'plain'} label={t('chat.send')} disabled={!canSend} onPress={() => void send()} style={{ marginBottom: 4 }}>{(c) => <ArrowUpIcon size={20} color={c} strokeWidth={2.5} />}</RoundButton>
+        <RoundButton tone="accent" label={editing ? t('common.save') : t('chat.send')} disabled={!canSend} onPress={() => void send()} style={{ marginBottom: 4, opacity: 1 }}>
+          {(c) => {
+            const ink = canSend ? c : colors.muted;
+            if (busy) return <ActivityIndicator size="small" color={c} />;
+            const Icon = editing ? CheckIcon : ArrowUpIcon;
+            return <Icon size={20} color={ink} strokeWidth={2.5} />;
+          }}
+        </RoundButton>
       </View>
     </View>
   );

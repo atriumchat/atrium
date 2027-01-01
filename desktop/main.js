@@ -133,6 +133,14 @@ function presentWindow(window) {
   window.focus();
 }
 
+// document.hidden is always false with backgroundThrottling disabled. Forward only this
+// window's visibility, leaving media, push-to-talk and socket timers independent of rendering.
+function sendWindowVisibility() {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  if (!fromAtrium(win.webContents.getURL())) return;
+  win.webContents.send('window:hidden', win.isMinimized() || !win.isVisible());
+}
+
 function showWindow() {
   presentWindow(win);
 }
@@ -164,6 +172,10 @@ function createWindow(bounds = null) {
     },
   });
 
+  // On macOS the native 'hide' callback can run before isVisible() has changed.
+  for (const event of ['hide', 'show', 'minimize', 'restore']) {
+    win.on(event, () => setImmediate(sendWindowVisibility));
+  }
   win.webContents.on('context-menu', (_event, params) => showTextMenu(params));
   // A server that doesn't open (yet) shows a page that says so and retries, not a black window (reachable.js).
   reachable.open(win, START_URL);
@@ -177,6 +189,7 @@ function createWindow(bounds = null) {
     ptt.release();
     win?.webContents.send('ptt:state', false);
     win?.hide();
+    sendWindowVisibility();
   });
 
 }
@@ -813,6 +826,9 @@ async function setupLinkStart(window) {
 function listenToPage() {
   const trusted = (event) => fromAtrium(event.senderFrame?.url ?? '');
 
+  ipcMain.on('window:visibility', (event) => {
+    if (trusted(event) && win && !win.isDestroyed() && event.sender === win.webContents) sendWindowVisibility();
+  });
   ipcMain.on('call:incoming', (event, { title, body }) => {
     if (!trusted(event)) return;
     showWindow();

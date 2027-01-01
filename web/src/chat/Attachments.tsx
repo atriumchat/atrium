@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Label, Popover, Slider } from '@heroui/react';
 import { t, useT } from '../i18n';
 import type { Attachment } from '../types';
-import { DownloadIcon, SpeakerIcon, SpeakerSlashIcon, XIcon } from '../ui/icons';
+import { DownloadIcon, PlayIcon, SpeakerIcon, SpeakerSlashIcon, XIcon } from '../ui/icons';
 import { useAttachmentMenu } from './AttachmentMenu';
 import { useStore } from '../store';
 import { isGifId, loadChatGif, type Gif } from './giphy';
@@ -49,7 +49,7 @@ function StickerAttachment({ sticker }: { sticker: Attachment }) {
         {sticker.animated && !play && <source media="(prefers-reduced-motion: reduce)" srcSet={sticker.url + '?still=true'} />}
         <img src={sticker.url} width={sticker.width} height={sticker.height} alt={sticker.description || sticker.name || t('chat.expression.sticker')} loading="lazy" onError={() => setFailed(true)} className="block h-auto max-h-40 w-auto max-w-40 object-contain" />
       </picture>
-      {sticker.animated && !play && <button type="button" aria-label={t('chat.sticker.play')} onClick={() => setPlay(true)} className="absolute inset-0 grid place-items-center motion-safe:hidden"><span className="rounded-full bg-black/75 p-2 text-white" aria-hidden="true">▶</span></button>}
+      {sticker.animated && !play && <button type="button" aria-label={t('chat.sticker.play')} onClick={() => setPlay(true)} className="absolute inset-0 grid place-items-center motion-safe:hidden"><span className="rounded-full bg-black/75 p-2 text-white" aria-hidden="true"><PlayIcon size={18} /></span></button>}
     </div>
   );
 }
@@ -98,7 +98,7 @@ function ChatGif({ id, apiKey, provider }: { id: string; apiKey: string; provide
           </picture>
           {!play && (
             <button type="button" aria-label={t('chat.gif.play')} onClick={() => setPlay(true)} className="absolute inset-0 grid place-items-center motion-safe:hidden">
-              <span className="rounded-full bg-black/75 p-2 text-white" aria-hidden="true">▶</span>
+              <span className="rounded-full bg-black/75 p-2 text-white" aria-hidden="true"><PlayIcon size={18} /></span>
             </button>
           )}
           {gif.credit && <figcaption className="pointer-events-none absolute bottom-1 left-1 max-w-[90%] truncate rounded-full bg-black/80 px-2 py-0.5 text-xs text-white">{gif.credit}</figcaption>}
@@ -131,6 +131,7 @@ function playable(name = ''): 'video' | 'audio' | null {
 function MediaFile({ file, kind }: { file: Attachment; kind: 'video' | 'audio' }) {
   const [failed, setFailed] = useState(false);
   const [volume, setVolume] = useState(loadMediaVolume);
+  const [muted, setMuted] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
   const { open, menu } = useAttachmentMenu();
   // The browser's own player has no volume slider in Safari, and one laid out inside the card pushes it out of shape.
@@ -164,9 +165,18 @@ function MediaFile({ file, kind }: { file: Attachment; kind: 'video' | 'audio' }
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-[14px] text-foreground">{file.name}</span>
           <span className="shrink-0 text-[12px] text-muted">{fileSize(file.size)}</span>
-          <MediaVolume volume={volume} onChange={changeVolume} />
+          <MediaVolume volume={volume} silent={muted || volume === 0} onChange={changeVolume} />
         </span>
-        <audio ref={audio} src={file.url} controls preload="metadata" onError={() => setFailed(true)} className="h-9 w-full [color-scheme:dark]" />
+        <audio
+          ref={audio} src={file.url} controls preload="metadata"
+          onVolumeChange={({ currentTarget }) => {
+            // The native player has independent mute and volume controls.
+            setMuted(currentTarget.muted);
+            setVolume(currentTarget.volume);
+          }}
+          onError={() => setFailed(true)}
+          className="h-9 w-full [color-scheme:dark]"
+        />
       </div>
       {menu}
     </>
@@ -196,16 +206,18 @@ function saveMediaVolume(value: number) {
 }
 
 /** The speaker in the file's header: a popover with the player's volume, kept out of the player's own layout. */
-function MediaVolume({ volume, onChange }: { volume: number; onChange: (value: number) => void }) {
+function MediaVolume({ volume, silent, onChange }: { volume: number; silent: boolean; onChange: (value: number) => void }) {
   const { t } = useT();
   const label = t('chat.attach.volume');
+  const title = silent ? t('chat.attach.silent') : label;
   return (
     <Popover>
       <Popover.Trigger
-        aria-label={label}
-        className={`flex size-7 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-white/[0.08] hover:text-foreground aria-expanded:bg-white/[0.08] aria-expanded:text-foreground data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-focus ${volume === 0 ? 'text-foreground' : 'text-muted'}`}
+        aria-label={title}
+        title={title}
+        className={`flex size-7 shrink-0 items-center justify-center rounded-full outline-none transition-colors hover:bg-white/[0.08] hover:text-foreground aria-expanded:bg-white/[0.08] aria-expanded:text-foreground data-[focus-visible=true]:ring-2 data-[focus-visible=true]:ring-focus ${silent ? 'text-foreground' : 'text-muted'}`}
       >
-        {volume === 0 ? <SpeakerSlashIcon size={16} /> : <SpeakerIcon size={16} />}
+        {silent ? <SpeakerSlashIcon size={16} /> : <SpeakerIcon size={16} />}
       </Popover.Trigger>
       <Popover.Content placement="bottom end" className="w-56">
         <Popover.Dialog aria-label={label} className="flex flex-col gap-4 p-4 outline-none">

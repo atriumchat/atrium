@@ -1,5 +1,6 @@
 import type { Bootstrap, MyStatus, Permission, Role, User } from '../types';
 import { get, resetStore, set, useStore } from './core';
+import { channelMuteState } from './shell';
 
 /** You: who you're signed in as and your status. */
 export type AccountSlice = {
@@ -69,7 +70,7 @@ export function initStore(data: Bootstrap) {
     channels: data.channels,
     categories: data.categories ?? [],
     canManageChannels: data.canManageChannels,
-    mutedChannels: data.mutedChannels,
+    ...channelMuteState(data),
     firstUnread: data.firstUnread ?? {},
     manualUnread: data.manualUnread ?? {},
     unread: data.unread ?? {},

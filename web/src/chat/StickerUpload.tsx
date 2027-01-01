@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { PhotoIcon } from '@heroicons/react/24/outline';
+import { PhotoIcon } from '@heroicons/react/24/solid';
 import { api } from '../api';
 import { useT } from '../i18n';
 import { getSessionEpoch, useStore } from '../store';

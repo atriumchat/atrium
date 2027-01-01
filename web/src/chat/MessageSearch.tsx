@@ -173,8 +173,8 @@ export function MessageSearchButton({ className = '', shortLabel = false }: { cl
   const authors = search.editing ? Object.values(users)
     .sort((a, b) => a.name.localeCompare(b.name, localeOf(lang))).map(({ id, name }) => ({ id, label: name })) : [];
   const conversations = search.editing ? [
-    ...channels.map(({ id, name }) => ({ id, label: `#${name}` })),
-    ...dms.map((dm) => ({ id: dm.id, label: dmTitle(dm, users, me) })),
+    ...channels.map(({ id, name, kind, private: restricted }) => ({ id, kind, restricted, label: `#${name}` })),
+    ...dms.map((dm) => ({ id: dm.id, kind: dm.kind, label: dmTitle(dm, users, me) })),
   ] : [];
 
   return (
@@ -294,12 +294,20 @@ export function MessageSearchPanel() {
 function SearchBody() {
   const { t } = useT();
   const isMobile = useIsMobile();
-  const { filters, close } = useContext(SearchContext)!;
+  const { filters, draft, submit, close } = useContext(SearchContext)!;
   const users = useStore((s) => s.users);
   const channels = useStore((s) => s.channels);
   const dms = useStore((s) => s.dms);
   const me = useStore((s) => s.me?.id);
   const { words, author, conversation, file, link } = filters;
+  // Editing stays explicit. Unmounting the previous results also cancels their pending fetch/jump.
+  if (draft.words.trim() !== words.trim() || draft.author !== author || draft.conversation !== conversation ||
+    draft.file !== file || draft.link !== link) {
+    return <div className="space-y-2 px-3 py-2 text-sm text-muted">
+      <p role="status">{t(hasQuery(draft) ? 'chat.search.changed' : 'chat.search.hint')}</p>
+      {hasQuery(draft) && <Button size="sm" onPress={() => submit(draft)}>{t('chat.search.run')}</Button>}
+    </div>;
+  }
 
   const params = new URLSearchParams();
   if (words.trim()) params.set('q', words.trim());

@@ -7,6 +7,7 @@ import { CallPill, FaceStack } from './CallPill';
 import { api } from '../api';
 import { selectChannel, setChannels, setVoiceChat, showError, useNameColor, useStore, voiceMembers } from '../store';
 import { joinVoice } from '../voice/voice';
+import { useParticipantAudio } from '../voice/devices';
 import { ensureHistory } from '../chat/history';
 import { useT } from '../i18n';
 import type { Category, Channel, VoiceEntry } from '../types';
@@ -17,10 +18,10 @@ import { ServerTitle } from './ServerMenu';
 import { ChannelContext, ChannelMenu, InviteToRoom } from './ChannelMenu';
 import { RoundButton } from '../ui/ui';
 import { usePersonContext } from '../people/UserProfile';
-import { MeCard } from './MeCard';
+import { MeCard, untilText } from './MeCard';
 import { EmptyState } from '../ui/Illustrations';
 import { UserPlusIcon } from '../ui/icons';
-import { BellSlashIcon, ChevronDownIcon, DotsIcon, HashIcon, HashLockIcon, HeadphonesSlashIcon, MicSlashIcon, PencilIcon, PlusIcon, SpeakerIcon, SpeakerLockIcon, TrashIcon, VideoIcon } from '../ui/icons';
+import { BellSlashIcon, ChevronDownIcon, DotsIcon, HashIcon, HashLockIcon, HeadphonesSlashIcon, MicSlashIcon, PencilIcon, PlusIcon, SpeakerIcon, SpeakerLockIcon, SpeakerSlashIcon, TrashIcon, VideoIcon } from '../ui/icons';
 
 export function Sidebar() {
   const { t } = useT();
@@ -458,6 +459,8 @@ function TextItem({ channel }: { channel: Channel }) {
   const unread = useStore((s) => s.unread[channel.id] ?? 0);
   const mentions = useStore((s) => s.mentions[channel.id] ?? 0);
   const muted = useStore((s) => s.mutedChannels.includes(channel.id));
+  const until = useStore((s) => s.mutedUntil?.[channel.id]);
+  const muteLabel = muted ? [t('shell.menu.mute'), until && untilText(until)].filter(Boolean).join(' ') : undefined;
   // New messages make the name bright and bold with a white dot at the end; only mentions of you get a red number,
   // and they still do in a muted channel, which otherwise stays quiet and dimmed.
   const showUnread = unread > 0 && !active && !muted;
@@ -473,7 +476,8 @@ function TextItem({ channel }: { channel: Channel }) {
         onClick={() => selectChannel(channel.id)}
         onPointerEnter={() => void ensureHistory(channel.id, 'channel', { quiet: true })}
         className={`${itemClass(active, showUnread || showMentions)} ${ROW_MENU_ROOM} ${muted && !active && !showMentions ? 'opacity-45' : ''}`}
-        aria-label={label}
+        title={muteLabel}
+        aria-label={muteLabel ? [label ?? channel.name, muteLabel].join(', ') : label}
       >
         {channel.private ? <HashLockIcon size={18} className="shrink-0 opacity-60" /> : <HashIcon size={18} className="shrink-0 opacity-60" />}
         <span className="min-w-0 flex-1 truncate">{channel.name}</span>
@@ -544,16 +548,15 @@ function VoiceItem({ channel }: { channel: Channel }) {
             )}
           </span>
           {!chatOpen && (mentioned || unread) && <span aria-hidden className={`size-2 shrink-0 animate-gx-badge rounded-full ${mentioned ? 'bg-danger' : 'bg-foreground'}`} />}
-          {/* Discord's right edge: the running time in green (no pill) when you're in the room, the headcount otherwise.
-              Both give way to the row's buttons on hover. */}
-          {connectedHere ? (
+          {/* The open room already has its timer in the header. Keep it here when browsing elsewhere. */}
+          {connectedHere ? lit ? null : (
             <span className="ml-auto shrink-0 text-[13px] font-medium tabular-nums text-success group-hover:hidden [@media(hover:none)]:hidden">
               <CallDuration />
             </span>
           ) : (
             members.length > 0 && (
               <span className="ml-auto shrink-0 group-hover:hidden [@media(hover:none)]:hidden">
-                <CallPill>{members.length}</CallPill>
+                <CallPill count>{members.length}</CallPill>
               </span>
             )
           )}
@@ -625,6 +628,12 @@ function VoiceMember({ entry }: { entry: VoiceEntry }) {
   const inSameRoom = useStore((s) => s.voiceChannelId === entry.channelId && s.voiceStatus === 'connected');
   const speaking = useStore((s) => inSameRoom && s.speaking.includes(entry.userId));
   const person = usePersonContext(entry.userId);
+  const { muted, deafened, mutedHere: mutedForMe } = useParticipantAudio(entry.userId, entry, inSameRoom);
+  const micStatus = deafened ? t('voice.micTest.deafened') : muted ? t('shell.audio.muted') : undefined;
+  const description = [
+    entry.screen && t('shell.sidebar.live'), entry.video && t('voice.status.video'),
+    micStatus, mutedForMe && t('voice.status.mutedHere'),
+  ].filter(Boolean).join(', ') || undefined;
 
   const content = (
     <>
@@ -634,23 +643,24 @@ function VoiceMember({ entry }: { entry: VoiceEntry }) {
       </span>
       <SoundPlayedMark userId={entry.userId} size={15} className="text-muted" />
       {entry.screen && <span className="rounded-[4px] bg-danger px-1 text-[10px] font-bold uppercase leading-4 text-white">{t('shell.sidebar.live')}</span>}
-      {entry.video && <VideoIcon size={16} className="text-muted" />}
-      {entry.deafened ? (
-        <HeadphonesSlashIcon size={16} className="text-muted" />
-      ) : (
-        entry.muted && <MicSlashIcon size={16} className="text-muted" />
+      {entry.video && <span title={t('voice.status.video')}><VideoIcon size={16} className="text-muted" /></span>}
+      {micStatus && (
+        <span title={micStatus}>
+          {deafened ? <HeadphonesSlashIcon size={16} className="text-muted" /> : <MicSlashIcon size={16} className="text-muted" />}
+        </span>
       )}
+      {mutedForMe && <span title={t('voice.status.mutedHere')}><SpeakerSlashIcon size={16} className="text-danger" /></span>}
     </>
   );
   const row = 'flex h-8 w-full items-center gap-2 rounded-full px-1.5';
 
   // Yourself: the same small profile card as at the bottom of the panel, beside the row.
-  if (isMe) return <li><MeCard placement="right" className={`${row} cursor-pointer hover:bg-default/50`}>{content}</MeCard></li>;
+  if (isMe) return <li><MeCard description={description} placement="right" className={`${row} cursor-pointer hover:bg-default/50`}>{content}</MeCard></li>;
   // Someone else in your room: a click (or a right-click) opens their menu, with their volume on top.
-  if (!inSameRoom) return <li className={row} {...person.bind(null)}>{content}{person.menu}</li>;
+  if (!inSameRoom) return <li className={row} aria-description={description} {...person.bind(null)}>{content}{person.menu}</li>;
   return (
     <li {...person.bind(null)}>
-      <button type="button" aria-label={t('shell.sidebar.volume', { name: user?.name ?? '' })} onClick={(e) => person.openFrom(e, null)} className={`${row} cursor-pointer hover:bg-default/50`}>
+      <button type="button" aria-label={t('shell.sidebar.volume', { name: user?.name ?? '' })} aria-description={description} onClick={(e) => person.openFrom(e, null)} className={`${row} cursor-pointer hover:bg-default/50`}>
         {content}
       </button>
       {person.menu}

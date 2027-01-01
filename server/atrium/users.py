@@ -423,6 +423,10 @@ async def expire_statuses() -> None:
                 await announce_status(row["id"], "online", row["status_text"], None)
         except Exception as e:  # never let one bad pass stop the loop
             print(f"status expiry failed: {e!r}", flush=True)
+        try:
+            await expire_mutes()
+        except Exception as e:
+            print(f"channel mute expiry failed: {e!r}", flush=True)
         await asyncio.sleep(30)
 
 
@@ -917,7 +921,7 @@ def bootstrap(request: Request, response: Response, user: dict = Depends(current
         # On a public demo everyone but the admin is a guest: no password they know, so none is asked for.
         "isGuest": GUEST_MODE and not is_admin(user),
         **access_payload(user["id"]),
-        "mutedChannels": muted_channels(user["id"]),
+        **channel_mutes(user["id"]),
         **unread_snapshot(user),
         "blocked": blocked_ids(user["id"]),
         **my_account(user["id"]),
@@ -925,7 +929,7 @@ def bootstrap(request: Request, response: Response, user: dict = Depends(current
 
 
 # The other atrium modules import this one too: they come last, once everything above is defined.
-from .channels import list_categories, muted_channels, unread_snapshot
+from .channels import channel_mutes, expire_mutes, list_categories, unread_snapshot
 from .roles import access_of, access_payload, channels_for, list_roles
 from .uploads import PRIVATE_IMAGE_HEADERS, make_avatar, process_image
 from .realtime import disconnect_user, end_dm_voice, presence_payload, sio, user_room

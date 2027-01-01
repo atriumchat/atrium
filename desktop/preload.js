@@ -4,6 +4,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('atriumDesktop', {
   platform: process.platform,
+  onWindowHidden: (callback) => {
+    const listener = (_event, hidden) => callback(Boolean(hidden));
+    ipcRenderer.on('window:hidden', listener);
+    ipcRenderer.send('window:visibility');
+    return () => ipcRenderer.removeListener('window:hidden', listener);
+  },
   onScreenChosen: (callback) => {
     const listener = (_event, name) => callback(String(name));
     ipcRenderer.on('screen:chosen', listener);
