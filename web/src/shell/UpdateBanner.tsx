@@ -1,10 +1,23 @@
 import { useState } from 'react';
 import { Button } from '@heroui/react';
+import { retrySync } from '../socket';
 import { useStore } from '../store';
 import { useT } from '../i18n';
 import { desktop } from '../desktop';
 import { INSTALLERS } from '../updates';
 import { DownloadIcon, XIcon } from '../ui/icons';
+
+export function SyncBanner() {
+  const { t } = useT();
+  const status = useStore((s) => s.syncStatus);
+  if (status === 'online') return null;
+  return (
+    <div role="status" className="mx-2 my-1 flex shrink-0 items-center gap-2 rounded-control bg-warning/15 px-3 py-2 text-[13px] leading-tight">
+      <span className="min-w-0 flex-1">{t(`shell.sync.${status}`)}</span>
+      {status !== 'syncing' && <Button size="sm" variant="secondary" onPress={retrySync}>{t('account.app.retry')}</Button>}
+    </div>
+  );
+}
 
 const DISMISSED_KEY = 'atrium.oldAppBannerDismissed';
 

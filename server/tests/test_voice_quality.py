@@ -65,3 +65,15 @@ def test_needs_a_login_and_a_real_room(client, admin):
 def test_rate_limited(client, admin, voice_room):
     codes = [client.post("/api/call-quality", json={"channelId": voice_room}, headers=bearer(admin["token"])).status_code for _ in range(12)]
     assert codes[:10] == [200] * 10 and codes[10] == 429
+
+
+@pytest.mark.parametrize("when", ["failed", "recovered", "drop"])
+def test_recovery_is_visible_even_without_packet_loss(client, admin, voice_room, capsys, when):
+    body = dict(channelId=voice_room, when=when, lossIn=0, recoveries=2, recoveryMs=18499,
+                concealed=7.14, bufferMs=21, tokenMs=61, joinMs=303, attemptId='3456abcd', firstSubscriptionMs=451)
+    response = client.post("/api/call-quality", json=body, headers=bearer(admin["token"]))
+    assert response.status_code == 200
+    line = capsys.readouterr().out
+    assert "attempt=3456abcd first_subscription=451ms" in line
+    assert f"at={when}" in line and "recoveries=2 recovery=18499ms" in line
+    assert "concealed=7.1% buffer=21ms" in line and "token=61ms join=303ms" in line

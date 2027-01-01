@@ -8,7 +8,8 @@
 import { Track } from 'livekit-client';
 import { api } from '/src/api.ts';
 import { useStore } from '/src/store/index.ts';
-import { applyMic, joinVoice, leaveVoice, toggleCamera, toggleScreenShare, switchScreenSource } from '/src/voice/voice.ts';
+import { watchMic } from '/src/voice/micLevel.ts';
+import { applyMic, joinVoice, leaveVoice, toggleMute, setBypass, toggleCamera, toggleScreenShare, switchScreenSource } from '/src/voice/voice.ts';
 import { runMicTest } from '/src/voice/micTest.ts';
 import { readStats } from '/src/voice/stats.ts';
 import * as soundboard from '/src/voice/soundboard.ts';
@@ -40,6 +41,7 @@ async function check(name, run) {
 }
 
 const saved = { ...api };
+api.callQuality = async () => ({ ok: true });
 const originalFetch = window.fetch;
 const originalAudio = window.Audio;
 const originalAudioContext = window.AudioContext;
@@ -348,6 +350,137 @@ try {
     assert(firstCapture.getVideoTracks()[0].readyState === 'ended', 'stale capture was left open');
     assert(get().cameraOn && !get().cameraPending, 'camera controls did not settle');
     navigator.mediaDevices.getUserMedia = originalGetUserMedia;
+  });
+
+  await check('Mic meter survives stop, delayed permission and multiple restarts', async () => {
+    const context = new AudioContext();
+    const capture = context.createMediaStreamDestination();
+    const delayed = deferred();
+    let setup = 0;
+    const opened = [];
+    navigator.mediaDevices.getUserMedia = () => {
+      if (++setup === 1) return delayed.promise;
+      const stream = capture.stream.clone();
+      opened.push(stream.getAudioTracks()[0]);
+      return Promise.resolve(stream);
+    };
+    let stop;
+    try {
+      const abandoned = capture.stream.clone();
+      watchMic(() => {})();
+      for (let i = 0; i < 3; i++) {
+        let received = 0;
+        stop = watchMic(() => received++);
+        if (!i) delayed.resolve(abandoned);
+        const limit = performance.now() + 1200;
+        while (!received && performance.now() < limit) await new Promise(resolve => setTimeout(resolve, 20));
+        assert(received, 'no readings on cycle ' + i);
+        stop();
+        assert(opened[i]?.readyState === 'ended', 'meter kept a device open');
+      }
+      assert(abandoned.getAudioTracks()[0].readyState === 'ended', 'stale permission kept a device open');
+    } finally {
+      stop?.();
+      navigator.mediaDevices.getUserMedia = originalGetUserMedia;
+      capture.stream.getTracks().forEach(track => track.stop());
+      await context.close();
+    }
+  });
+
+  function withPublication(source) {
+    const media = document.createElement('canvas').captureStream().getVideoTracks()[0];
+    const sent = media.clone();
+    const track = { mediaStreamTrack: media, sender: { track: sent }, stop() { media.stop(); sent.stop(); } };
+    const publications = new Map([[source, { track }]]);
+    const localParticipant = {
+      trackPublications: publications, getTrackPublication: source => publications.get(source),
+      isMicrophoneEnabled: source === Track.Source.Microphone,
+      isCameraEnabled: source === Track.Source.Camera,
+      isScreenShareEnabled: source === Track.Source.ScreenShare,
+    };
+    const room = { localParticipant, disconnect: async () => {} };
+    set({ room, voiceChannelId: voice.id, voiceStatus: 'connected', muted: false, deafened: false,
+      voicePrefs: { ptt: false, noise: 'off', sensitivity: -100, relayOnly: false },
+      screenSharing: localParticipant.isScreenShareEnabled, cameraOn: localParticipant.isCameraEnabled });
+    return { room, localParticipant, media, sent };
+  }
+
+  await check('Mute cuts both processed tracks synchronously and hangs up on an SDK failure', async () => {
+    const { localParticipant, media, sent } = withPublication(Track.Source.Microphone);
+    const result = deferred();
+    localParticipant.setMicrophoneEnabled = () => result.promise;
+    const op = toggleMute();
+    assert(!media.enabled && !sent.enabled, 'outgoing track was live pending mute');
+    result.reject(new Error('mute failed'));
+    await op;
+    assert(media.readyState === 'ended' && sent.readyState === 'ended', 'failed mute kept sending');
+    assert(get().muted && get().room === null, 'call survived an ambiguous mute');
+  });
+
+  await check('Camera stops both capture and sender before unpublish, even when signalling fails', async () => {
+    const { localParticipant, media, sent } = withPublication(Track.Source.Camera);
+    const result = deferred();
+    localParticipant.unpublishTrack = () => result.promise;
+    const op = toggleCamera();
+    assert(media.readyState === 'ended' && sent.readyState === 'ended', 'capture still live pending unpublish');
+    result.reject(new Error('unpublish failed'));
+    await op;
+    assert(!get().cameraOn && get().room === null, 'call survived an ambiguous unpublish');
+  });
+
+  await check('Screen stop precedes signalling and ends the call on an unconfirmed stop', async () => {
+    const { localParticipant, media, sent } = withPublication(Track.Source.ScreenShare);
+    const result = deferred();
+    localParticipant.setScreenShareEnabled = () => result.promise;
+    const op = toggleScreenShare();
+    assert(media.readyState === 'ended' && sent.readyState === 'ended', 'screen still live pending stop');
+    result.reject(new Error('stop failed'));
+    await op;
+    assert(!get().screenSharing && get().room === null, 'call survived an ambiguous screen stop');
+  });
+
+  await check('A failed token request while changing the route leaves the original call active', async () => {
+    const { room, media } = withPublication(Track.Source.Microphone);
+    api.voiceToken = async () => { throw new Error('503'); };
+    await setBypass(true);
+    assert(get().room === room && media.readyState === 'live', 'route failure interrupted the call');
+    assert(!get().routePending && !get().voicePrefs.relayOnly, 'route preference committed before success');
+  });
+
+  await check('Leaving during route preparation cancels the token and cannot rejoin later', async () => {
+    withPublication(Track.Source.Microphone);
+    const token = deferred();
+    let signal;
+    api.voiceToken = (_id, abort) => { signal = abort; return token.promise; };
+    const switching = setBypass(true);
+    await leaveVoice({ silent: true });
+    assert(signal?.aborted, 'route token request not cancelled');
+    token.resolve({ token: 'stale', url: 'ws://localhost' });
+    await switching;
+    assert(get().room === null && !get().routePending && !get().voicePrefs.relayOnly, 'stale switch changed state');
+  });
+
+  await check('Stop screen sharing wins over an open replacement picker', async () => {
+    const original = navigator.mediaDevices.getDisplayMedia;
+    const { localParticipant, media } = withPublication(Track.Source.ScreenShare);
+    const publication = localParticipant.getTrackPublication(Track.Source.ScreenShare);
+    const picked = deferred();
+    const capture = document.createElement('canvas').captureStream();
+    let replaced = false;
+    publication.videoTrack = publication.track;
+    publication.videoTrack.replaceTrack = () => { replaced = true; };
+    localParticipant.setScreenShareEnabled = async () => { localParticipant.isScreenShareEnabled = false; };
+    try {
+      navigator.mediaDevices.getDisplayMedia = () => picked.promise;
+      const switching = switchScreenSource();
+      await toggleScreenShare();
+      picked.resolve(capture);
+      await switching;
+      assert(!replaced && media.readyState === 'ended' && capture.getVideoTracks()[0].readyState === 'ended', 'picker reactivated screen sharing');
+    } finally {
+      navigator.mediaDevices.getDisplayMedia = original;
+      capture.getTracks().forEach(track => track.stop());
+    }
   });
 
   const started = [];

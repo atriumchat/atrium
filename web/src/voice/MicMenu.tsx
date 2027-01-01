@@ -55,7 +55,7 @@ function ChoiceRow({ title, value, children }: { title: string; value: string; c
       <Dropdown.Trigger className="flex w-full items-center gap-2 rounded-row px-3 py-2 text-left outline-none transition-colors hover:bg-default focus-visible:ring-2 focus-visible:ring-focus aria-expanded:bg-default">
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-[15px]">{title}</span>
-          <span className="truncate text-[13px] text-muted">{value}</span>
+          <span className="wrap-anywhere text-[13px] text-muted">{value}</span>
         </span>
         <ChevronRightIcon className="size-4 shrink-0 text-muted" aria-hidden="true" />
       </Dropdown.Trigger>
@@ -125,6 +125,7 @@ export function MicMenu({ label, className, disabled }: { label: string; classNa
   const nameOf = (kind: AudioDeviceKind) => {
     const found = devices[kind]?.find((d) => d.deviceId === chosen[kind]);
     if (found) return found.label || t('settings.device.unnamed');
+    if (chosen[kind] !== 'default' && devices[kind]) return t('voice.devices.unavailable');
     return t(kind === 'audiooutput' ? 'voice.devices.systemOutput' : 'voice.devices.system');
   };
   const profiles: { id: NoiseMode; name: string }[] = [
@@ -155,8 +156,9 @@ export function MicMenu({ label, className, disabled }: { label: string; classNa
                 selected={chosen.audioinput}
                 items={list('audioinput')}
                 onSelect={(id) => {
-                  setChosen((c) => ({ ...c, audioinput: id }));
-                  void setPreferredDevice('audioinput', id);
+                  void setPreferredDevice('audioinput', id).then((ok) => {
+                    if (ok) setChosen((c) => ({ ...c, audioinput: id }));
+                  });
                 }}
               />
             </ChoiceRow>
@@ -169,8 +171,9 @@ export function MicMenu({ label, className, disabled }: { label: string; classNa
                 selected={chosen.audiooutput}
                 items={list('audiooutput')}
                 onSelect={(id) => {
-                  setChosen((c) => ({ ...c, audiooutput: id }));
-                  void setPreferredDevice('audiooutput', id);
+                  void setPreferredDevice('audiooutput', id).then((ok) => {
+                    if (ok) setChosen((c) => ({ ...c, audiooutput: id }));
+                  });
                 }}
               />
             </ChoiceRow>

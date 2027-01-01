@@ -11,6 +11,7 @@ import { useIsMobile } from '../hooks';
 import type { Channel } from '../types';
 import { Avatar } from '../ui/Avatar';
 import { BubbleCloud } from './Bubbles';
+import { RecoveryStatus } from './Recovery';
 import { CallDuration } from './CallDuration';
 import { ChannelHeader, HeaderIcon } from '../shell/ChannelHeader';
 import { ChannelMenu } from '../shell/ChannelMenu';
@@ -43,6 +44,7 @@ export function VoiceView({ channel }: { channel: Channel }) {
   const myChannel = useStore((s) => s.voiceChannelId);
   const status = useStore((s) => s.voiceStatus);
   const room = useStore((s) => s.room);
+  const recovering = useStore((s) => !!s.voiceRecovery);
   const live = myChannel === channel.id && status === 'connected' && room !== null;
   const connecting = myChannel === channel.id && status === 'connecting';
   const chatOpen = useStore((s) => s.voiceChatOpen);
@@ -52,7 +54,7 @@ export function VoiceView({ channel }: { channel: Channel }) {
   const unread = useStore((s) => (s.unread[channel.id] ?? 0) > 0);
 
   return (
-    <div className={`relative flex min-h-0 flex-1 flex-col ${chatOpen ? 'max-md:[&>header]:invisible' : ''}`}>
+    <div className={`relative flex min-h-0 flex-1 flex-col ${chatOpen ? 'max-md:[&>[data-call-header]]:invisible' : ''}`}>
       <div
         data-call-header=""
         className={`shrink-0 transition-opacity duration-200 motion-reduce:transition-none ${idle ? 'max-md:opacity-100 md:opacity-0' : ''}`}
@@ -87,7 +89,7 @@ export function VoiceView({ channel }: { channel: Channel }) {
         }
         menu={isMobile ? <ChannelMenu channelId={channel.id} /> : undefined}
         subtitle={
-          live ? (
+          live && !recovering ? (
             <span className="inline-flex items-center gap-1.5 tabular-nums" title={t('voice.call.ongoing')}>
               <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
               <span className="sr-only">{t('voice.call.ongoing')} </span>
@@ -274,7 +276,9 @@ export function MediaStage({ fallback, renderControls }: {
   const [full, setFull] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [hoverPointer, setHoverPointer] = useState(() => window.matchMedia(HOVER_POINTER).matches);
-  const autoHideControls = full || (hoverPointer && !fallback);
+  // Audio calls have no picture to cover. Keep names, mute and hang-up visible even after idle.
+  const audioOnly = !screens.length && !cameras.length;
+  const autoHideControls = full || (hoverPointer && !fallback && !audioOnly);
   const showControls = !autoHideControls || controlsVisible;
   const stage = useRef<HTMLDivElement>(null);
   const controls = useRef<HTMLDivElement>(null);
@@ -299,7 +303,8 @@ export function MediaStage({ fallback, renderControls }: {
   useEffect(() => {
     if (focusKey && !focusedTile) setFocusKey(null);
   }, [focusKey, focusedTile]);
-  const fit = useTileGrid(area, focusedTile ? 0 : tiles.length);
+  const grid = useTileGrid(area, focusedTile ? 0 : tiles.length);
+  const fit = audioOnly ? { ...grid, tileW: Math.min(grid.tileW, 320), tileH: Math.min(grid.tileH, 222) } : grid;
   const rank = ({ participant, video }: (typeof tiles)[number]) =>
     (video?.source === Track.Source.ScreenShare ? 4 : video ? 2 : 0) + Number(speaking.includes(participant.identity));
   const overflow = fit.fits < tiles.length;
@@ -334,7 +339,7 @@ export function MediaStage({ fallback, renderControls }: {
   const leave = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'touch') return;
     const next = event.relatedTarget;
-    if (overlayOpen() || controls.current?.querySelector(':focus-visible')) return;
+    if (overlayOpen() || stage.current?.querySelector(':focus-visible') || controls.current?.querySelector(':focus-visible') || document.querySelector('[data-call-header] :focus-visible')) return;
     if (next instanceof Node && (event.currentTarget.contains(next) || document.querySelector('[data-call-header]')?.contains(next))) return;
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
     hideTimer.current = null;
@@ -346,7 +351,7 @@ export function MediaStage({ fallback, renderControls }: {
     if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
     hideTimer.current = window.setTimeout(() => {
       hideTimer.current = null;
-      const focus = controls.current?.querySelector(':focus-visible');
+      const focus = stage.current?.querySelector(':focus-visible') || controls.current?.querySelector(':focus-visible') || document.querySelector('[data-call-header] :focus-visible');
       const hover = window.matchMedia(HOVER_POINTER).matches
         && (controls.current?.querySelector('[data-call-dock]:hover, button:hover') || document.querySelector('[data-call-header]:hover'));
       if (overlayOpen() || focus || hover) wakeControls();
@@ -356,12 +361,12 @@ export function MediaStage({ fallback, renderControls }: {
 
   // The header above follows the same quiet: it fades with the controls and wakes them when the pointer crosses it.
   useEffect(() => {
-    setWakeCall(wake);
+    setWakeCall(autoHideControls ? wake : null);
     return () => {
       setWakeCall(null);
       setCallIdle(false);
     };
-  }, [wake]);
+  }, [autoHideControls, wake]);
 
   useEffect(() => {
     setCallIdle(!showControls);
@@ -430,6 +435,7 @@ export function MediaStage({ fallback, renderControls }: {
       onPointerLeave={autoHideControls ? leave : undefined}
       onFocusCapture={autoHideControls ? (event) => { if (event.target.matches(':focus-visible')) wake(); } : undefined}
     >
+      {full && <div className="text-center text-sm"><RecoveryStatus /></div>}
       {(full ? null : fallback) ?? (
         <div ref={stage} className={`relative flex min-h-0 flex-1 ${full ? 'bg-black' : 'bg-window'}`}>
           <div className="relative flex min-w-0 flex-1 flex-col">
@@ -719,7 +725,7 @@ function Tile({ participant, video, height, onSelect, selected = false, ring = t
         className={`pointer-events-none absolute items-center justify-center rounded-full bg-black/55 text-white ${small ? 'right-1.5 top-1.5 size-5' : 'right-2.5 top-2.5 size-7'}`}
       />
       <div
-        className={`pointer-events-none absolute flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-full bg-black/55 font-medium text-white transition-opacity duration-200 group-data-[idle]/stage:opacity-0 ${small ? 'bottom-1.5 left-1.5 px-2 py-0.5 text-[12px]' : 'bottom-2.5 left-2.5 px-2.5 py-1 text-[13px]'}`}
+        className={`pointer-events-none absolute flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-full bg-black/55 font-medium text-white transition-opacity duration-200 ${video ? 'group-data-[idle]/stage:opacity-0' : ''} ${small ? 'bottom-1.5 left-1.5 px-2 py-0.5 text-[12px]' : 'bottom-2.5 left-2.5 px-2.5 py-1 text-[13px]'}`}
       >
         {screen ? (
           <ScreenIcon size={12} className="shrink-0" />
@@ -729,6 +735,9 @@ function Tile({ participant, video, height, onSelect, selected = false, ring = t
           <MicSlashIcon size={12} className="shrink-0 text-danger" />
         ) : null}
         <span className="min-w-0 truncate">{label}</span>
+        {!screen && <span className="sr-only">
+          {entry?.deafened ? t('shell.audio.deafened') : entry?.muted ? t('shell.audio.muted') : speaking ? t('shell.audio.speaking') : ''}
+        </span>}
       </div>
       {!remote && <SelfOptions small={small} />}
       {remote && (

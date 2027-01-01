@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru" class="dark" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atrium layout and scroll checks</title>
+<button id="run" disabled>Run checks</button>
+<pre id="output" aria-live="polite"></pre>
+<div id="root"></div>
+<script type="module">
+import { createElement as h } from 'react';
+import { createRoot } from 'react-dom/client';
+import { api } from '/src/api.ts';
+import { applyTokens } from '/src/applyTokens.ts';
+import { t, setLang } from '/src/i18n/index.ts';
+import { Shell } from '/src/shell/Shell.tsx';
+import { initStore, openDm, resetStore, selectChannel, useStore } from '/src/store/index.ts';
+import '/src/index.css';
+
+applyTokens();
+const output = document.getElementById('output');
+const run = document.getElementById('run');
+const fixture = document.getElementById('root');
+const me = { id: 'self', name: 'Лена', color: '#f0a900' };
+const peer = { id: 'friend', name: 'Миша', color: '#596bed' };
+const channel = { id: 'general', kind: 'text', name: 'общий', position: 0 };
+const dm = { id: 'direct', kind: 'dm', userId: peer.id, name: '', members: [me.id, peer.id], ownerId: me.id, lastMessageAt: 0, preview: null };
+const message = (_, i) => ({ id: 'row-' + i, channelId: channel.id, userId: peer.id, createdAt: 1780000000000 + i,
+  content: i % 10 ? 'Сообщение ' + i : 'Длинное сообщение с переносами '.repeat(8), attachments: [], reactions: [] });
+const set = useStore.setState;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(read, label) {
+  for (let i = 0; i < 150; i++) {
+    const result = read();
+    if (result) return result;
+    await wait(20);
+  }
+  throw Error(label);
+}
+function check(condition, label) {
+  if (!condition) throw Error(label);
+  output.textContent += 'PASS ' + label + '\n';
+}
+
+run.onclick = async () => {
+  const oldLang = localStorage.getItem('atrium_lang');
+  const saved = { ...api };
+  run.hidden = output.hidden = true;
+  output.textContent = '';
+  document.body.dataset.result = 'running';
+  setLang('ru');
+  const root = createRoot(fixture);
+  try {
+    api.markRead = async () => ({ ok: true });
+    api.myInvite = async () => ({ code: 'FIXTURE', invited: [], limit: null });
+    api.checkToken = async () => { throw Error('No network in this fixture'); };
+    api.dmMessages = async () => [];
+    initStore({ me, users: [me, peer], channels: [channel], serverName: 'Квартира 42', canManageChannels: false,
+      mutedChannels: [], unread: {}, mentions: {}, blocked: [] });
+    const history = Array.from({ length: 1000 }, message);
+    set({ messages: { general: history.slice(950) }, hasMore: { general: true }, dms: [dm], online: [me.id, peer.id] });
+    selectChannel(channel.id);
+    root.render(h(Shell));
+    const title = await until(() => [...fixture.querySelectorAll('header h1')].find(h => h.textContent === channel.name && h.offsetHeight), 'chat title');
+    await wait(450);
+    check(title.clientWidth >= title.scrollWidth, 'channel name fits the header at ' + innerWidth);
+    const search = title.closest('header').querySelector('[data-message-search-trigger]');
+    check(search && search.getBoundingClientRect().right <= innerWidth, 'search stays inside the viewport');
+
+    const last = document.getElementById('msg-row-999');
+    const scroller = last.closest('.overflow-y-auto');
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4, 'first page opens at the bottom');
+    scroller.scrollTop = 240;
+    await wait(250);
+    const anchor = [...fixture.querySelectorAll('[id^="msg-"]')].find(item => item.getBoundingClientRect().top > scroller.getBoundingClientRect().top);
+    const before = anchor.getBoundingClientRect().top;
+    set({ messages: { general: history }, hasMore: { general: false } });
+    await wait(350);
+    const now = document.getElementById(anchor.id);
+    check(now && Math.abs(now.getBoundingClientRect().top - before) < 5, 'prepend preserves the reading position');
+    const count = fixture.querySelectorAll('[id^="msg-"]').length;
+    check(count < 100, 'long history has bounded DOM (' + count + ' messages, ' + fixture.querySelectorAll('*').length + ' elements in the application)');
+    set({ jumpTo: 'row-241' });
+    const target = await until(() => !useStore.getState().jumpTo && document.getElementById('msg-row-241'), 'jump into a distant virtual row');
+    check(target.getBoundingClientRect().top >= scroller.getBoundingClientRect().top && target.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().bottom, 'message jump is in view');
+    scroller.scrollTop = scroller.scrollHeight;
+    await until(() => document.getElementById('msg-row-999'), 'last row');
+    await wait(250);
+    set({ messages: { general: [...history, message(null, 1000)] } });
+    await wait(300);
+    check(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 5, 'new messages stay pinned at the bottom');
+
+    openDm(dm.id);
+    const field = await until(() => fixture.querySelector('[data-composer][placeholder*="Миша"]'), 'DM field');
+    await wait(350);
+    const dmTitle = [...fixture.querySelectorAll('header h1')].find(h => h.textContent === peer.name && h.offsetHeight);
+    check(dmTitle && dmTitle.clientWidth >= dmTitle.scrollWidth, 'direct message name fits next to call actions');
+    field.focus();
+    set({ calls: { [dm.id]: { dmId: dm.id, participants: [{ userId: peer.id }], ringing: [me.id], startedAt: Date.now() } } });
+    await until(() => document.querySelector('[role="alertdialog"][open]'), 'incoming call');
+    for (const key of ['voice.call.answer', 'voice.call.decline']) {
+      check(document.querySelectorAll('button[aria-label="' + t(key) + '"]').length === 1, key + ' shown once');
+    }
+    check(!document.querySelector('button[aria-label="' + t('voice.call.join') + '"]'), 'no duplicate join');
+    set({ calls: {} });
+    await until(() => !document.querySelector('[role="alertdialog"][open]'), 'dismiss call');
+    check(field === document.activeElement, 'focus returns to chat');
+
+    selectChannel(channel.id);
+    const reopened = await until(() => document.getElementById('msg-row-1000'), 'reopening a large cached conversation');
+    await wait(300);
+    const view = reopened.closest('.overflow-y-auto');
+    check(view && view.scrollHeight - view.scrollTop - view.clientHeight < 5, 'cached conversation reopens at the newest message');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    output.textContent += 'FAIL ' + error.stack;
+    document.body.dataset.result = 'fail';
+  } finally {
+    root.unmount();
+    resetStore();
+    Object.assign(api, saved);
+    setLang(oldLang);
+    run.hidden = output.hidden = false;
+  }
+};
+run.disabled = false;
+</script>
+</html>

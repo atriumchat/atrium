@@ -219,9 +219,10 @@ async function api(path: string, { method = 'GET', body, token }: { method?: str
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
-  let json: any = null;
+  let json: Record<string, unknown> | null = null;
   try {
-    json = text ? JSON.parse(text) : null;
+    const parsed: unknown = text ? JSON.parse(text) : null;
+    if (typeof parsed === 'object' && parsed && !Array.isArray(parsed)) json = parsed as Record<string, unknown>;
   } catch {
     // Not JSON: left as text.
   }
@@ -273,7 +274,7 @@ export async function waitMail(ip: string): Promise<{ ok: true; domain: string; 
   while (!me.stop && Date.now() < deadline) {
     try {
       const login = await api('/auth/login/', { method: 'POST', body: { email: desec.email, password: desec.password } });
-      if (login.status === 200) {
+      if (login.status === 200 && typeof login.json?.token === 'string' && login.json.token) {
         token = login.json.token;
         break;
       }
@@ -306,6 +307,7 @@ export async function reuse(account: { email: string; password: string; name: st
     return said({ code: 'down' });
   }
   if (login.status !== 200) return said(loginError(login));
+  if (typeof login.json?.token !== 'string' || !login.json.token) return said({ code: 'down' });
   const domain = `${account.name}.dedyn.io`;
   const failed = await pointAt(domain, login.json.token, ip);
   return failed ?? { ok: true, domain };

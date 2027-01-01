@@ -34,9 +34,18 @@ export async function checkSiteUpdate() {
   }
 }
 
+let unsafeReload = false;
+
+/** Session storage may be unavailable or full. Never discard unsaved sends for an automatic update. */
+export function blockAutomaticReload(blocked: boolean) {
+  const previouslyBlocked = unsafeReload;
+  unsafeReload = blocked;
+  if (previouslyBlocked && !blocked) reloadIfIdle();
+}
+
 const idle = () => {
   const { siteUpdate, voiceChannelId } = useStore.getState();
-  return siteUpdate && (document.hidden || mustUpdate) && !voiceChannelId;
+  return siteUpdate && (document.hidden || mustUpdate) && !voiceChannelId && !unsafeReload;
 };
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;

@@ -39,6 +39,7 @@ type DesktopBridge = {
   onLanguage?(callback: (lang: 'ru' | 'en' | null) => void): void;
   ptt?: {
     watch(key: string | null): void;
+    onWatch?(callback: (key: string, active: boolean) => void): void;
     onChange(callback: (down: boolean) => void): void;
   };
 };

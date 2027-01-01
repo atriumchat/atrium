@@ -66,6 +66,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 const post = (body?: unknown): RequestInit => ({ method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
 
+function voiceDeadline(signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(15_000);
+  return signal && AbortSignal.any ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 function historyQuery(before?: number, beforeId?: string) {
   if (before === undefined) return '';
   const params = new URLSearchParams({ before: String(before) });
@@ -100,7 +105,7 @@ export const api = {
       // Browsers report no type for HEIC: without one the server keeps the photo as a plain file.
       headers: { 'Content-Type': file.type || (/\.(heic|heif)$/i.test(file.name) ? 'image/heic' : 'application/octet-stream') },
     }),
-  friends: () => request<Friend[]>('/api/friends'),
+  friends: () => request<Friend[]>('/api/friends', { signal: AbortSignal.timeout(15_000) }),
   addFriend: (name: string) => request<Friend[]>('/api/friends', post({ name })),
   acceptFriend: (userId: string) => request<Friend[]>(`/api/friends/${userId}/accept`, post()),
   removeFriend: (userId: string) => request<Friend[]>(`/api/friends/${userId}`, { method: 'DELETE' }),
@@ -110,17 +115,17 @@ export const api = {
   myInvite: () => request<MyInvite>('/api/invite'),
   resetInvite: () => request<MyInvite>('/api/invite/reset', post()),
   checkInvite: (code: string) => request<{ inviter: string; left: number | null }>(`/api/invite/check/${encodeURIComponent(code)}`),
-  dms: () => request<Dm[]>('/api/dms'),
+  dms: () => request<Dm[]>('/api/dms', { signal: AbortSignal.timeout(15_000) }),
   openDm: (userId: string) => request<Dm>('/api/dms', post({ userId })),
   createGroup: (userIds: string[]) => request<Dm>('/api/groups', post({ userIds })),
   addGroupMembers: (groupId: string, userIds: string[]) => request<Dm>(`/api/groups/${groupId}/members`, post({ userIds })),
   renameGroup: (groupId: string, name: string) => request<Dm>(`/api/groups/${groupId}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   leaveGroup: (groupId: string) => request<{ ok: boolean }>(`/api/groups/${groupId}/members/me`, { method: 'DELETE' }),
   dmMessages: (dmId: string, before?: number, beforeId?: string) =>
-    request<Message[]>(`/api/dms/${dmId}/messages${historyQuery(before, beforeId)}`),
-  bootstrap: () => request<Bootstrap>('/api/bootstrap'),
+    request<Message[]>(`/api/dms/${dmId}/messages${historyQuery(before, beforeId)}`, { signal: AbortSignal.timeout(15_000) }),
+  bootstrap: () => request<Bootstrap>('/api/bootstrap', { signal: AbortSignal.timeout(15_000) }),
   messages: (channelId: string, before?: number, beforeId?: string) =>
-    request<Message[]>(`/api/channels/${channelId}/messages${historyQuery(before, beforeId)}`),
+    request<Message[]>(`/api/channels/${channelId}/messages${historyQuery(before, beforeId)}`, { signal: AbortSignal.timeout(15_000) }),
   createChannel: (name: string, kind: Channel['kind'], categoryId?: string | null) =>
     request<Channel[]>('/api/channels', post({ name, kind, ...(categoryId ? { categoryId } : {}) })),
   createCategory: (name: string) => request<Category[]>('/api/categories', post({ name })),
@@ -186,11 +191,11 @@ export const api = {
   /** Early access: pre-releases for this server, and the weekly numbers it sends (exactly these). */
   earlyAccess: () => request<EarlyAccess>('/api/server/early-access'),
   setEarlyAccess: (enabled: boolean) => request<EarlyAccess>('/api/server/early-access', { method: 'PUT', body: JSON.stringify({ enabled }) }),
-  checkToken: () => request<{ token: string; url: string }>('/api/check-token', { ...post(), signal: AbortSignal.timeout(15_000) }),
+  checkToken: (signal?: AbortSignal) => request<{ token: string; url: string }>('/api/check-token', { ...post(), signal: voiceDeadline(signal) }),
   markRead: (conversationId: string, at: number, marker?: string) => request<{ ok: boolean }>('/api/read', post({ conversationId, at, marker })),
-  inbox: (before?: number, beforeId?: string) => request<InboxItem[]>(`/api/inbox${historyQuery(before, beforeId)}`),
+  inbox: (before?: number, beforeId?: string) => request<InboxItem[]>(`/api/inbox${historyQuery(before, beforeId)}`, { signal: AbortSignal.timeout(15_000) }),
   callQuality: (report: Record<string, unknown>) => request<{ ok: boolean }>('/api/call-quality', { ...post(report), signal: AbortSignal.timeout(5000) }),
-  voiceToken: (channelId: string) => request<{ token: string; url: string }>('/api/voice-token', post({ channelId })),
+  voiceToken: (channelId: string, signal?: AbortSignal) => request<{ token: string; url: string }>('/api/voice-token', { ...post({ channelId }), signal: voiceDeadline(signal) }),
   /** Your soundboard clips; `volume`, the name/emoji and the kept part (ms) go as query params, the bytes as the body. */
   sounds: () => request<Sound[]>('/api/sounds'),
   uploadSound: (file: File, name: string, emoji: string, volume: number, startMs = 0, endMs = 0) =>

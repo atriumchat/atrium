@@ -1,4 +1,13 @@
 export const shell = {
+  'shell.sync.offline': 'Чат и список участников не обновляются',
+  'shell.sync.syncing': 'Обновляем чат и список участников…',
+  'shell.sync.failed': 'Не удалось обновить чат и список участников',
+  'shell.audio.speaking': 'Говорит',
+  'shell.audio.muted': 'Микрофон выключен',
+  'shell.audio.deafened': 'Звук выключен',
+  'shell.audio.input': 'На входе',
+  'shell.audio.processed': 'После обработки',
+  'shell.audio.active': 'Сейчас используется {name}',
   'shell.sidebar.search': 'Найти канал или комнату',
   'shell.sidebar.noResults.title': 'Ничего не нашлось',
   'shell.sidebar.noResults.text': 'Нет каналов и комнат с таким названием',

@@ -1,5 +1,6 @@
 // Exercise the native client's wire protocol against an isolated copy of the real backend.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname } from 'node:path';
@@ -17,9 +18,10 @@ await once(reservation, 'listening');
 const port = reservation.address().port;
 await new Promise((done) => reservation.close(done));
 const origin = `http://127.0.0.1:${port}`;
-const service = spawn(resolve(root, 'server/.venv/bin/python'), ['-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', String(port)], {
+const venv = resolve(root, 'server/.venv/bin/python');
+const service = spawn(existsSync(venv) ? venv : 'python3', ['-m', 'uvicorn', 'app:app', '--host', '127.0.0.1', '--port', String(port)], {
   cwd: resolve(root, 'server'),
-  env: { ...process.env, DATA_DIR: directory, WEB_DIST: '', APP_SECRET: 'mobile-contract-test-only-secret', INVITE_CODE: 'mobile-contract-only' },
+  env: { ...process.env, DATA_DIR: directory, ATRIUM_PING_URL: origin + '/noop', WEB_DIST: '', APP_SECRET: 'mobile-contract-test-only-secret', INVITE_CODE: 'mobile-contract-only' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let output = '';

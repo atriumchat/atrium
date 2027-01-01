@@ -36,6 +36,7 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
   const [pick] = useState(0);
   const [busy, setBusy] = useState(false);
   const input = useRef<TextInputRef>(null);
+  const delivery = useRef<{ payload: string; key: string } | null>(null);
   // Over the keyboard there is no home indicator to clear: the inset would leave a strip of empty space.
   const [keyboard, setKeyboard] = useState(false);
   useEffect(() => {
@@ -50,7 +51,7 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
     reply: (m) => { setEditing(null); setReplyTo(m); input.current?.focus(); },
     edit: (m) => { setReplyTo(null); setEditing(m); setText(mentionsToNames(m.content, useStore.getState().users)); input.current?.focus(); },
   }));
-  useEffect(() => { setText(''); setPending([]); setReplyTo(null); setEditing(null); }, [id]);
+  useEffect(() => { delivery.current = null; setText(''); setPending([]); setReplyTo(null); setEditing(null); }, [id]);
 
   // "@" right before the caret opens a list of people to mention.
   const mentionQuery = /(?:^|\s)@([^\s@]{0,32})$/.exec(text.slice(0, selection))?.[1];
@@ -109,11 +110,18 @@ export function Composer({ id, placeholder, isDm, composerRef, onSent }: { id: s
       catch (e) { showError(e); } finally { setBusy(false); }
       return;
     }
-    const files = pending; const answering = replyTo;
+    const payload = { [isDm ? 'dmId' : 'channelId']: id, content, attachments: pending.map(p => p.upload!.id), replyTo: replyTo?.id };
+    const serialized = JSON.stringify(payload);
+    if (delivery.current?.payload !== serialized) {
+      delivery.current = { payload: serialized, key: `${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    }
+    const attempt = delivery.current;
     setBusy(true);
     try {
-      const result = await ask<{ message: Message }>(isDm ? 'dm:send' : 'message:send', { [isDm ? 'dmId' : 'channelId']: id, content, attachments: files.map((p) => p.upload!.id), replyTo: answering?.id });
-      receiveMessage(result.message);
+      const result = await ask<{ message: Message | null }>(isDm ? 'dm:send' : 'message:send', { ...payload, clientMessageId: attempt.key });
+      if (result.message) receiveMessage(result.message);
+      if (attempt !== delivery.current) return;
+      delivery.current = null;
       haptic.soft();
       setText(''); setPending([]); setReplyTo(null);
       onSent();

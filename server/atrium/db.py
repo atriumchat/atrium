@@ -80,6 +80,22 @@ CREATE TABLE IF NOT EXISTS dm_messages (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dm_messages_time ON dm_messages(dm_id, created_at);
+-- Receipts deliberately contain no text. A late retry after deletion must not recreate a message.
+CREATE TABLE IF NOT EXISTS message_receipts (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  payload_digest BLOB NOT NULL,
+  message_id TEXT NOT NULL,
+  PRIMARY KEY(user_id, scope, client_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS message_receipts_scope ON message_receipts(scope);
+CREATE TRIGGER IF NOT EXISTS drop_channel_receipts AFTER DELETE ON channels BEGIN
+  DELETE FROM message_receipts WHERE scope = 'channel:' || OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS drop_dm_receipts AFTER DELETE ON dms BEGIN
+  DELETE FROM message_receipts WHERE scope = 'dm:' || OLD.id;
+END;
 -- Images uploaded for messages; the file is UPLOAD_DIR/<id>.
 -- scope says who may load it: NULL = not sent yet (uploader only), 'channel:<id>', 'dm:<id>', or 'channel' (any channel; before roles).
 CREATE TABLE IF NOT EXISTS uploads (

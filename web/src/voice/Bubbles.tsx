@@ -147,7 +147,7 @@ function Face({ user }: { user: User | undefined }) {
  * outside it so they keep their size. Shows the nick on hover; a click on someone else, once connected, opens
  * their volume.
  */
-function Bubble(props: { person: BubblePerson; nodeRef: (el: HTMLDivElement | null) => void; live: boolean; max: number; tag?: boolean; badge?: boolean }) {
+function Bubble(props: { person: BubblePerson; nodeRef: (el: HTMLDivElement | null) => void; live: boolean; max: number; tag?: boolean; badge?: boolean; showName?: boolean }) {
   const { t } = useT();
   const { person, live, max, tag = true, badge = true } = props;
   const user = useStore((s) => s.users[person.id]);
@@ -185,15 +185,21 @@ function Bubble(props: { person: BubblePerson; nodeRef: (el: HTMLDivElement | nu
         )}
       </div>
       {badge && off && (
-        // Its bottom right corner sits 6% in from the circle's, whatever the circle's size.
+        // Leave the bottom of a named bubble free for the tag, including on a short landscape display.
         <span
-          className="absolute left-0 top-0 flex h-7 w-7 items-center justify-center rounded-full bg-default text-white ring-4 ring-[var(--app-window)] will-change-transform"
-          style={{ transform: 'translate(calc(var(--bubble-r) * 0.88px - 28px), calc(var(--bubble-r) * 0.88px - 28px))' }}
+          className="pointer-events-none absolute left-0 top-0 flex size-5 items-center justify-center rounded-full bg-default text-white ring-2 ring-[var(--app-window)] will-change-transform"
+          style={{ transform: `translate(calc(var(--bubble-r) * 0.59px - 10px), calc(var(--bubble-r) * ${props.showName ? -0.59 : 0.59}px - 10px))` }}
         >
-          {person.deafened ? <HeadphonesSlashIcon size={15} /> : <MicSlashIcon size={15} />}
+          {person.deafened ? <HeadphonesSlashIcon size={13} /> : <MicSlashIcon size={13} />}
+          <span className="sr-only">{t(person.deafened ? 'shell.audio.deafened' : 'shell.audio.muted')}</span>
         </span>
       )}
-      {tag && (
+      {props.showName ? (
+        <span className="pointer-events-none absolute left-0 top-0 z-10 truncate rounded-full bg-black/80 px-1.5 text-xs font-medium leading-4 text-white"
+          style={{ maxWidth: 'calc(var(--bubble-r) * 2px)', transform: 'translate(-50%, calc(var(--bubble-r) * 1px - 14px))' }}>
+          {name}
+        </span>
+      ) : tag && (
         // A point 10px above the top of the circle; the tag hangs from it, centred.
         <div className="absolute left-0 top-0 z-10 h-0 w-0 will-change-transform" style={{ transform: 'translateY(calc(var(--bubble-r) * -1px - 10px))' }}>
           <span className="pointer-events-none absolute bottom-0 left-0 -translate-x-1/2 translate-y-1 whitespace-nowrap rounded-full bg-default px-3 py-2 text-[13px] font-medium leading-none text-white opacity-0 shadow-[0_2px_10px_rgba(0,0,0,.35)] transition-[opacity,transform] group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100">
@@ -219,7 +225,9 @@ function useNodeRefs() {
 // Rows of the packed layout for each head count; neighbouring rows that differ by one nest (honeycomb).
 const ROWS: Record<number, number[]> = { 1: [1], 2: [2], 3: [3], 4: [1, 2, 1], 5: [3, 2], 6: [3, 2, 1], 7: [2, 3, 2], 8: [3, 2, 3], 9: [3, 4, 2], 10: [3, 4, 3] };
 
-function rowsFor(n: number) {
+function rowsFor(n: number, width: number, height: number) {
+  // A single row uses the available space on a landscape phone and keeps the name tags apart.
+  if (n > 3 && width > height * 2 && width >= 80 * n) return [n];
   if (ROWS[n]) return ROWS[n];
   const cols = Math.ceil(Math.sqrt(n * 1.2));
   const rows: number[] = [];
@@ -244,7 +252,7 @@ const GROW = 0.6;
 
 /** The biggest circle (up to 70px radius) that fits the room with space for one to grow. */
 function cloudRadius(n: number, w: number, h: number) {
-  const rows = rowsFor(n);
+  const rows = rowsFor(n, w, h);
   for (let R = 70; R > 22; R -= 2) {
     const step = R * 2 + GAP;
     const ys = rowOffsets(rows, step);
@@ -283,7 +291,7 @@ export function BubbleCloud({ people, speaking, live }: Props) {
     if (key !== layoutKey.current) {
       // New head count or size: fresh places, in order of joining.
       layoutKey.current = key;
-      const rows = rowsFor(people.length);
+      const rows = rowsFor(people.length, w, h);
       const step = R * 2 + GAP;
       const ys = rowOffsets(rows, step);
       const top = h / 2 - ys[ys.length - 1] / 2;
@@ -334,7 +342,7 @@ export function BubbleCloud({ people, speaking, live }: Props) {
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden">
       {people.map((p) => (
-        <Bubble key={p.id} person={p} nodeRef={refFor(p.id)} live={live} max={max} />
+        <Bubble key={p.id} person={p} nodeRef={refFor(p.id)} live={live} max={max} showName={live} />
       ))}
     </div>
   );
@@ -405,7 +413,7 @@ export function BubblePair({ people, speaking, live }: Props) {
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden">
       {people.map((p) => (
-        <Bubble key={p.id} person={p} nodeRef={refFor(p.id)} live={live} max={max} />
+        <Bubble key={p.id} person={p} nodeRef={refFor(p.id)} live={live} max={max} showName={live && people.length <= 3} />
       ))}
     </div>
   );

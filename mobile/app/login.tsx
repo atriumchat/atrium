@@ -69,7 +69,7 @@ export default function Login() {
     const check = mocked ? Promise.resolve({ inviter: 'Тимур' }) : api.checkInvite(origin, parsed.code);
     check.then((r) => live && setInviter(r.inviter), () => live && setInviteBad(true));
     return () => { live = false; };
-  }, [step, invite, server]);
+  }, [step, invite, server, mocked]);
 
   async function submit() {
     const parsed = parseInvite(invite);

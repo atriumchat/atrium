@@ -69,6 +69,9 @@ def test_backup_keeps_snapshot_media_and_only_publishes_complete_copies(tmp_path
     (data/'uploads').mkdir(parents=True)
     (data/'avatars').mkdir()
     (data/'.media.lock').touch()
+    (data/'sounds').mkdir()
+    (data/'sounds/clip.ogg').write_bytes(b'clip')
+    (data/'sounds/.pending.in').write_bytes(b'temporary')
     (data/'uploads/fixture.bin').write_bytes(b'attachment')
     with sqlite3.connect(data/'hangout.db') as conn:
         conn.execute('CREATE TABLE uploads (id TEXT PRIMARY KEY)')
@@ -110,6 +113,9 @@ assert remove_media_files([data/'uploads/fixture.bin']) is False
             rows = conn.execute('SELECT id FROM uploads').fetchall()
         assert rows == [('fixture.bin',)]
         assert (current/'media/uploads/fixture.bin').read_bytes() == b'attachment'
+        assert (current/'media/sounds/clip.ogg').read_bytes() == b'clip'
+        assert not (current/'media/sounds/.pending.in').exists()
+        subprocess.run(['sha256sum','-c','SHA256SUMS'], cwd=current, check=True)
     assert not list(daily.glob('.backup.*'))
     assert not list(daily.glob('.previous-*'))
 
@@ -134,7 +140,7 @@ def test_agent_status_and_logs_run_next_to_the_env_file(tmp_path):
     assert agent('backup') == 'backup ran\n'
 
 
-def restore_run(tmp_path, cp_fails_into=None, symlink=False):
+def restore_run(tmp_path, cp_fails_into=None, symlink=False, corrupt=False):
     """restore_all with its real helpers and exit trap; docker, curl and chown stubbed, cp optionally failing."""
     deploy = tmp_path/'atrium/deploy'
     data = deploy/'data'
@@ -142,6 +148,8 @@ def restore_run(tmp_path, cp_fails_into=None, symlink=False):
     (data/'hangout.db').write_bytes(b'live database')
     (data/'hangout.db-wal').write_bytes(b'live wal')
     (data/'avatars/live.webp').write_bytes(b'live avatar')
+    (data/'sounds').mkdir()
+    (data/'sounds/live.ogg').write_bytes(b'live clip')
     outside = tmp_path/'outside'
     outside.mkdir()
     (outside/'canary.txt').write_text('not Atrium')
@@ -155,6 +163,11 @@ def restore_run(tmp_path, cp_fails_into=None, symlink=False):
     (picked/'media/uploads').mkdir(parents=True)
     (picked/'hangout.db').write_bytes(b'backup database')
     (picked/'media/uploads/old.bin').write_bytes(b'backup upload')
+    (picked/'media/sounds').mkdir()
+    (picked/'media/sounds/old.ogg').write_bytes(b'old clip')
+    if corrupt:
+        (picked/'SHA256SUMS').write_bytes(subprocess.check_output(['sha256sum','hangout.db','media/sounds/old.ogg'],cwd=picked))
+        (picked/'media/sounds/old.ogg').write_bytes(b'truncated')
     (backups/'2026-10-21').mkdir()
     (backups/'2026-10-21/hangout.db').write_bytes(b'older')
 
@@ -208,6 +221,9 @@ def test_restore_never_writes_through_a_planted_symlink(tmp_path):
     assert not (data/'hangout.db-wal').exists() and not (data/'avatars').exists()
     assert not list(data.glob('.restore-*'))
     kept, = backups.glob('pre-restore-*')
+    assert (kept/'media/sounds/live.ogg').read_bytes() == b'live clip'
+    assert (data/'sounds/old.ogg').read_bytes() == b'old clip'
+    assert not (data/'sounds/live.ogg').exists()
     assert (kept/'hangout.db').read_bytes() == b'live database'
     assert (kept/'hangout.db-wal').read_bytes() == b'live wal'
     assert (kept/'media/avatars/live.webp').read_bytes() == b'live avatar'
@@ -286,3 +302,38 @@ fetch(){{ echo "{"$1"}" > "$2"; }}
         assert (tmp_path / 'early-install.sh').read_text().strip().endswith(f'/v{hops}/install.sh')
     else:
         assert result.stdout.strip() == 'STAYED', result.stdout + result.stderr
+
+
+def test_corrupt_media_stops_restore_before_swap(tmp_path):
+    result, data, _, _, _ = restore_run(tmp_path, corrupt=True)
+    assert result.returncode != 0
+    assert (data/'sounds/live.ogg').read_bytes() == b'live clip'
+    assert (data/'hangout.db').read_bytes() == b'live database'
+
+
+@pytest.mark.parametrize('room, expected', [
+    ({'name': 'voice-test', 'numParticipants': 2}, 42),
+    ({'name': 'dm-test', 'num_participants': 1}, 42),
+    ({'name': 'check-test', 'numParticipants': 1}, 0),
+    ({'name': 'voice-empty'}, 0),
+    ({'name': 'voice-joining', 'numParticipants': 0}, 42),
+])
+def test_update_guard_checks_live_rooms_even_when_app_lost_presence(monkeypatch, room, expected):
+    import json
+    import urllib.request
+    source = (ROOT/'deploy/install.sh').read_text().split("<<'PYROOMS'\n", 1)[1].split('\nPYROOMS', 1)[0]
+    monkeypatch.setenv('LIVEKIT_API_KEY', 'devkey')
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'test-only-long-placeholder-credential')
+    def respond(req, timeout):
+        if req.full_url.endswith('/ListParticipants'):
+            assert json.loads(req.data) == {'room': room['name']}
+            people = [{'identity': 'test'}] if room['name'] == 'voice-joining' else []
+            return io.BytesIO(json.dumps({'participants': people}).encode())
+        return io.BytesIO(json.dumps({'rooms': [room]}).encode())
+    monkeypatch.setattr(urllib.request, 'urlopen', respond)
+    try:
+        exec(source, {})
+    except SystemExit as e:
+        assert e.code == expected
+    else:
+        assert expected == 0

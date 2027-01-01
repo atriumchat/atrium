@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
 import { api, ApiError, getCredentials, loadCredentials, saveCredentials } from './api';
-import { mergeMessages, type Bootstrap, type CallState, type Category, type Channel, type Dm, type Friend, type Message, type User, type VoiceEntry } from './protocol';
+import { reconcileHistory, mergeMessages, type Bootstrap, type CallState, type Category, type Channel, type Dm, type Friend, type Message, type User, type VoiceEntry } from './protocol';
 import { t } from './i18n';
 
 type State = {
@@ -24,6 +24,9 @@ let ending: Promise<void> | null = null;
 let cleanupVoice: (() => Promise<void>) | null = null;
 export const registerVoiceCleanup = (fn: () => Promise<void>) => { cleanupVoice = fn; };
 const pendingHistory = new Map<string, Promise<void>>();
+let catchUpAttempt = 0;
+let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
+let historyGeneration = 0;
 let lastRead = 0;
 let readTimer: ReturnType<typeof setTimeout> | undefined;
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -69,7 +72,7 @@ export function endSession(revoke = true): Promise<void> {
   if (ending) return ending;
   ending = (async () => {
     epoch++;
-    clearTimeout(readTimer); clearTimeout(refreshTimer);
+    clearTimeout(readTimer); clearTimeout(refreshTimer); clearTimeout(catchUpTimer);
     await cleanupVoice?.().catch(() => {});
     socket?.disconnect(); socket = null;
     const target = getCredentials();
@@ -141,16 +144,24 @@ function connect() {
   live.on('me:status', ({ status, text }: { status: Bootstrap['myStatus']; text: string }) => useStore.setState((s) => ({ data: s.data ? { ...s.data, myStatus: status, myStatusText: text } : null })));
 }
 
-async function catchUp(generation: number) {
+async function catchUp(generation: number, retry = 0) {
+  clearTimeout(catchUpTimer);
+  const attempt = ++catchUpAttempt;
   try {
     await refresh();
-    if (generation !== epoch) return;
+    if (generation !== epoch || attempt !== catchUpAttempt) return;
+    historyGeneration++;
     const active = useStore.getState().active;
     useStore.setState((s) => ({ messages: active && s.messages[active] ? { [active]: s.messages[active] } : {}, hasMore: {} }));
     if (active) await loadHistory(active, false, true);
   } catch (e) {
-    if (generation !== epoch) return;
-    if (e instanceof ApiError && e.status === 401) void endSession(false); else showError(e);
+    if (generation !== epoch || attempt !== catchUpAttempt) return;
+    if (e instanceof ApiError && e.status === 401) void endSession(false);
+    else if (retry < 4 && (!(e instanceof ApiError) || e.status >= 500 || e.status === 429)) {
+      catchUpTimer = setTimeout(() => {
+        if (generation === epoch && attempt === catchUpAttempt && socket?.connected) void catchUp(generation, retry + 1);
+      }, 1000 * 2 ** retry + Math.random() * 500);
+    } else showError(e);
   }
 }
 
@@ -172,7 +183,9 @@ function patchMessage(channel: string, id: string, patch: Partial<Message>) {
 }
 
 export async function loadHistory(id: string, older = false, fresh = false) {
-  const key = `${epoch}:${id}:${older}`;
+  const revision = historyGeneration;
+  const key = `${epoch}:${revision}:${id}:${older}`;
+  if (older && pendingHistory.has(`${epoch}:${revision}:${id}:false`)) return;
   const existing = pendingHistory.get(key);
   if (existing) return existing;
   const generation = epoch;
@@ -182,9 +195,9 @@ export async function loadHistory(id: string, older = false, fresh = false) {
     const before = older ? s.messages[id]?.at(-1) : undefined;
     const dm = s.dms.some((d) => d.id === id);
     const page = await api.history(id, dm, before);
-    if (generation !== epoch) return;
+    if (generation !== epoch || revision !== historyGeneration) return;
     useStore.setState((current) => {
-      const cache = { ...current.messages, [id]: mergeMessages(current.messages[id] ?? [], page, current.active === id ? Number.MAX_SAFE_INTEGER : 500) };
+      const cache = { ...current.messages, [id]: reconcileHistory(s.messages[id] ?? [], current.messages[id] ?? [], page, current.active === id ? Number.MAX_SAFE_INTEGER : 500, older) };
       // Keep only a small number of conversations in memory.
       for (const cachedId of Object.keys(cache)) if (Object.keys(cache).length > 8 && cachedId !== id && cachedId !== current.active) delete cache[cachedId];
       return { messages: cache, hasMore: { ...current.hasMore, [id]: page.length === 50 } };

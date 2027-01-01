@@ -1,5 +1,5 @@
 import { toast } from '@heroui/react';
-import { useStore } from '../store';
+import { getSessionEpoch, useStore } from '../store';
 import { setVoicePrefs } from './voice';
 import { attempt } from './ConnectionCheck';
 import { t } from '../i18n';
@@ -18,7 +18,9 @@ export async function firstRunNetCheck() {
   } catch {
     return;
   }
-  const { serverRelayOnly, voicePrefs } = useStore.getState();
+  const { serverRelayOnly, voicePrefs, voiceStatus } = useStore.getState();
+  if (voiceStatus !== 'idle') return;
+  const epoch = getSessionEpoch();
   const remember = () => {
     try {
       localStorage.setItem(CHECKED, String(Date.now()));
@@ -28,13 +30,23 @@ export async function firstRunNetCheck() {
   };
   if (serverRelayOnly || voicePrefs.relayOnly) return remember();
 
-  const direct = await attempt(false);
-  if (direct.state === 'ok') return remember();
-  const relay = await attempt(true);
-  if (relay.state !== 'ok') return; // Nothing gets through right now; try again on the next launch.
-  remember();
-  // Don't swap paths under a call that's already going.
-  if (useStore.getState().voiceStatus !== 'idle') return;
-  await setVoicePrefs({ relayOnly: true });
-  toast.success(t('voice.antiLag.enabled'));
+  // A background probe must never override a manual change or continue into another account.
+  const controller = new AbortController();
+  const unsubscribe = useStore.subscribe((s) => {
+    if (s.voiceStatus !== 'idle' || s.serverRelayOnly || s.voicePrefs !== voicePrefs || epoch !== getSessionEpoch()) {
+      controller.abort();
+    }
+  });
+  try {
+    const direct = await attempt(false, controller.signal);
+    if (controller.signal.aborted) return;
+    if (direct.state === 'ok') return remember();
+    const relay = await attempt(true, controller.signal);
+    if (controller.signal.aborted || relay.state !== 'ok' || !relay.path?.startsWith('relay-')) return;
+    remember();
+    await setVoicePrefs({ relayOnly: true });
+    if (epoch === getSessionEpoch()) toast.success(t('voice.antiLag.enabled'));
+  } finally {
+    unsubscribe();
+  }
 }

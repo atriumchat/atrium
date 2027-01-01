@@ -210,7 +210,7 @@ export function DinoRun({ below = 0, last = false, onPlaying, onLeave }: { below
   }, true);
 
   useEffect(() => () => frame.setActive(false), [frame]);
-  useEffect(() => onPlaying?.(state === 'run'), [state]);
+  useEffect(() => onPlaying?.(state === 'run'), [state, onPlaying]);
 
   function tap() {
     if (state === 'over' && last) return onLeave?.();

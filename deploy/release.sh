@@ -17,7 +17,7 @@ INSTALLER=deploy/install.sh
 # What a server gets besides the images: exactly what install.sh unpacks.
 FILES=(deploy/docker-compose.yml deploy/Caddyfile deploy/backup.sh deploy/atrium-agent deploy/livekit.yaml.tmpl)
 # What the images are built from: a release must not leave any of it uncommitted.
-SOURCES=(Dockerfile .dockerignore server web deploy/caddy .github/workflows/images.yml "${FILES[@]}")
+SOURCES=(Dockerfile .dockerignore server web packages package.json package-lock.json mobile/package.json desktop/ui/package.json deploy/caddy .github/workflows/images.yml "${FILES[@]}")
 cd "$ROOT"
 
 say() { printf '== %s\n' "$*"; }

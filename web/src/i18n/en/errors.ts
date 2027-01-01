@@ -71,6 +71,7 @@ export const errors = {
   'err.tooFast': 'Too fast, wait a few seconds',
   'err.slowDown': 'Too fast',
   'err.noMessage': 'Message not found',
+  'err.messageKeyConflict': 'The retry does not match the original message',
   'err.dmBlocked': 'Can\'t write: one of you blocked the other',
   'err.ownEditOnly': 'Only your own messages can be edited',
   'err.badMessage': 'Message is empty or too long',

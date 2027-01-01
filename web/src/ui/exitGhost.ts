@@ -25,6 +25,9 @@ function ghost(node: HTMLElement) {
     part.setAttribute('data-exiting', 'true');
   }
   copy.setAttribute('aria-hidden', 'true');
+  // A fading copy has no identity. Keeping duplicate ids can steal focus or a message jump.
+  copy.removeAttribute('id');
+  copy.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
   copy.inert = true;
   copy.style.pointerEvents = 'none';
   // A menu is placed by inline left/top inside its portal; keep it exactly where it was.

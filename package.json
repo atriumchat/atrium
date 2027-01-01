@@ -20,6 +20,8 @@
     "storybook": "npm run storybook -w @atrium/ui-web",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces --if-present",
+    "test:browser": "node web/tests/browser.mjs",
+    "test:rtc": "node web/tests/browser.mjs --rtc",
     "test": "npm test --workspaces --if-present && node --test desktop/tests/*.test.cjs && node desktop/check-i18n.js",
     "build": "npm run build -w web && npm run build -w @atrium/desktop-ui && npm run build-storybook -w @atrium/ui-web",
     "check": "npm run lint && npm run typecheck && npm test && npm run build"
@@ -30,6 +32,7 @@
     "eslint-plugin-boundaries": "7.2.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.13.0",
+    "playwright": "1.62.1",
     "typescript-eslint": "8.71.1"
   },
   "overrides": {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, setToken } from '../api';
-import { useT } from '../i18n';
+import { t as translate, useT } from '../i18n';
+import { DEMO } from './demo';
 import { inviteLink } from '../people/invite';
 import { AtriumMark } from '../ui/Logo';
 import { copyText } from '../ui/CopyButton';
@@ -23,10 +24,6 @@ import './setupWizard.css';
 
 type StepId = FirstRunStep;
 
-// Design work, development only: #step=server (or code, admin, key, discord, invite) opens that step with made-up answers and
-// nothing sent to the server.
-const DEMO_HASH = import.meta.env.DEV ? window.location.hash.match(/step=(intro|code|server|admin|key|early|discord|invite|done)\b/)?.[1] : undefined;
-export const DEMO = (DEMO_HASH === 'intro' ? 'server' : DEMO_HASH === 'done' ? 'invite' : DEMO_HASH) as StepId | undefined;
 const ORDER: StepId[] = ['code', 'server', 'crop', 'admin', 'key', 'early', 'discord', 'invite'];
 const past = (id: StepId) => !!DEMO && ORDER.indexOf(DEMO) > ORDER.indexOf(id);
 
@@ -78,19 +75,22 @@ export function SetupWizard({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     if (DEMO) return;
+    let active = true;
     api.setupStatus().then(
-      (s) => setDefaultName(s.serverName),
+      (s) => { if (active) setDefaultName(s.serverName); },
       () => undefined,
     );
     // The code from the address is checked quietly while the first step is already up; a wrong one asks for it.
     if (fromUrl) {
       api.setupCheck(fromUrl).catch((e) => {
+        if (!active) return;
         setAskCode(true);
         setCode('');
-        go('code', false, e instanceof Error ? e.message : t('setup.code.invalid'));
+        go('code', false, e instanceof Error ? e.message : translate('setup.code.invalid'));
       });
     }
-  }, []);
+    return () => { active = false; };
+  }, [fromUrl]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -228,7 +228,7 @@ export function SetupWizard({ onDone }: { onDone: () => void }) {
     if (step.id !== 'invite' || link || DEMO) return;
     api.myInvite().then(
       (i) => setLink(inviteLink(i.code)),
-      (e) => setError(e instanceof Error ? e.message : t('setup.invite.loadFailed')),
+      (e) => setError(e instanceof Error ? e.message : translate('setup.invite.loadFailed')),
     );
   }, [step.id, link]);
 

@@ -23,7 +23,7 @@ export async function runMicTest({ inputId, outputId, noise, signal, onStarted, 
   noise: NoiseMode;
   signal: AbortSignal;
   onStarted: () => void;
-  onLevel: (level: number) => void;
+  onLevel: (level: number, input?: number) => void;
 }): Promise<void> {
   if (!supportsMicTest()) throw new MicTestFailure('unsupported');
   signal.throwIfAborted();
@@ -151,7 +151,7 @@ export async function runMicTest({ inputId, outputId, noise, signal, onStarted, 
     let silentSince = 0;
     let stoppedSince = 0;
     meterTimer = setInterval(() => {
-      onLevel(level());
+      onLevel(level(), suppressor?.meterIn.level());
       // The same rule as in a call: loud in, nothing out for two seconds means the suppressor is broken. Safari
       // briefly interrupts a context on its own, so a stopped one only fails the test after a couple of seconds.
       if (!suppressor) return;

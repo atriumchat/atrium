@@ -65,7 +65,20 @@ journalctl -u atrium-backup         # nightly backup log
 docker compose logs app | grep '"event"'   # sign-ins that failed, reset links, people removed, imports
 ```
 
-- **Data:** `data/` (the `hangout.db` database, avatars, uploads), secrets in `.env`, certificates in `caddy-data/`.
+- **Data:** `data/` (the `hangout.db` database, avatars, uploads and soundboard clips), secrets in `.env`, certificates in `caddy-data/`.
 - **Backups:** a systemd timer at 04:30 server time, copies in `/root/atrium-backups/daily`, kept 14 days. Images are
   hard-linked between days, so 14 copies take about the space of one. With less than 1 GB of free disk, the backup is
   skipped and the log says so.
+
+## Call monitoring and maintenance
+
+- `GET /api/health/live` checks the process. `GET /api/health/ready` reads the database and returns 503 on SQLite errors. Check the container via `docker compose ps`. Neither check measures audio.
+- Ask for the diagnostic ID shown in call quality, time and version. Search with `docker compose logs app | grep 'attempt=CODE'`. The first subscription and SDK recovery times are separate from audible interruptions.
+- Before updates and again before starting containers, the installer checks LiveKit rooms. Retry after active calls end. If the check is unavailable the installer warns and can proceed. A new call can still start between the check and restart. Use a maintenance window. Set `ATRIUM_MAINTENANCE=1` to bypass the check during planned downtime.
+- On an independent host, run `npm ci`, `npx --no-install playwright install chromium` and `node web/tests/probe.mjs` from the source root. Set `ATRIUM_PROBE_ORIGIN` (app HTTPS origin without trailing slash), `ATRIUM_PROBE_CHANNEL` (private voice channel ID) and two test session tokens `ATRIUM_PROBE_TOKEN_A` and `ATRIUM_PROBE_TOKEN_B` via a secret store. Use dedicated accounts and a dedicated room. The probe transmits test tones in both directions and exits nonzero on failure. Run again with `ATRIUM_PROBE_RELAY=1` to test TURN. Check both transport fields separately for TLS. Configure scheduling and alerts outside the app.
+
+## Offsite copies and restore drills
+
+Nightly copies include SQLite, avatars, uploads, soundboard clips and a SHA-256 manifest. Creation checks SQLite integrity and foreign keys. Restore verifies the manifest when present. Legacy copies without clips are incomplete. Keep current data including sound files before any rollback.
+
+For offsite copies install restic, initialize a separate repository and configure `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` and provider settings in root-only `/etc/atrium-backup.env`. Keep recovery credentials, keys and configuration separately off the host. Check `journalctl -u atrium-backup` and `restic snapshots --tag atrium` with the same settings. A failed upload fails the job. Configure remote retention and freshness alerts separately. Practice a restore on a clean host and verify sign-in, permissions, history, all media types and two-way voice.

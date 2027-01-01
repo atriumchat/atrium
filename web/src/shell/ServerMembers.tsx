@@ -1,9 +1,10 @@
-import { createContext, useContext, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { UsersIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { MessageSearchPanel, useMessageSearch } from '../chat/MessageSearch';
 import { localeOf, useT } from '../i18n';
 import { UserProfile } from '../people/UserProfile';
 import { nameColor, useStore } from '../store';
+import { useMediaQuery } from '../hooks';
 import { Avatar } from '../ui/Avatar';
 import { RoomChat } from '../voice/RoomChat';
 import { SidePanel } from './SidePanel';
@@ -23,9 +24,9 @@ function loadMembersOpen() {
     const saved = localStorage.getItem(MEMBERS_KEY);
     if (saved === '0' || saved === '1') return saved === '1';
   } catch {
-    // Storage unavailable: fall back to the window width.
+    // Storage unavailable: default to open on a wide screen.
   }
-  return typeof window !== 'undefined' && window.matchMedia('(min-width: 72rem)').matches;
+  return true;
 }
 
 /**
@@ -38,7 +39,11 @@ export function ConversationPanels({ children, enabled, panelClassName = 'overfl
   const channels = useStore((s) => s.channels);
   const selectedId = useStore((s) => s.selectedChannelId);
   const chatOpen = useStore((s) => s.voiceChatOpen);
-  const [membersOpen, setMembersOpen] = useState(loadMembersOpen);
+  const canDock = useMediaQuery('(min-width: 72rem)');
+  const [dockedOpen, setDockedOpen] = useState(loadMembersOpen);
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const membersOpen = canDock ? dockedOpen : overlayOpen;
+  useEffect(() => { setOverlayOpen(false); }, [canDock, selectedId, enabled]);
   const id = useId();
   const opener = useRef<HTMLButtonElement | null>(null);
   const wide = search?.wide ?? false;
@@ -50,17 +55,23 @@ export function ConversationPanels({ children, enabled, panelClassName = 'overfl
   const showMembers = !!textChannel && membersOpen && !search?.open;
   const showChat = !!voiceChannel && chatOpen && !search?.open;
 
-  const toggleMembers = () => {
+  function changeMembers(open: boolean) {
+    if (!canDock) return setOverlayOpen(open);
+    setDockedOpen(open);
+    try {
+      localStorage.setItem(MEMBERS_KEY, open ? '1' : '0');
+    } catch {
+      // Not remembered; still applied for this session.
+    }
+  }
+  function toggleMembers() {
     search?.dismiss();
-    setMembersOpen((current) => {
-      try {
-        localStorage.setItem(MEMBERS_KEY, current ? '0' : '1');
-      } catch {
-        // Not remembered; still applied for this session.
-      }
-      return !current;
-    });
-  };
+    changeMembers(!membersOpen);
+  }
+  function closeMembers() {
+    changeMembers(false);
+    opener.current?.focus();
+  }
 
   return (
     <MembersContext.Provider value={textChannel ? {
@@ -80,19 +91,13 @@ export function ConversationPanels({ children, enabled, panelClassName = 'overfl
             title={t('shell.header.members')}
             layout={layout}
             kind="members"
-            onClose={() => {
-              setMembersOpen(false);
-              opener.current?.focus();
-            }}
+            onClose={closeMembers}
             actions={
               <button
                 type="button"
                 className="header-action rounded-full"
                 aria-label={t('common.close')}
-                onClick={() => {
-                  setMembersOpen(false);
-                  opener.current?.focus();
-                }}
+                onClick={closeMembers}
               >
                 <XMarkIcon aria-hidden="true" />
               </button>
@@ -101,8 +106,7 @@ export function ConversationPanels({ children, enabled, panelClassName = 'overfl
               if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
               if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
               event.stopPropagation();
-              setMembersOpen(false);
-              opener.current?.focus();
+              closeMembers();
             }}
           >
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">

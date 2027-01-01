@@ -1025,6 +1025,7 @@ Description=Atrium nightly backup
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/atrium-backup.env
 ExecStart=$ATRIUM_DIR/deploy/backup.sh
 EOF
   cat >/etc/systemd/system/atrium-backup.timer <<'EOF' || return
@@ -1060,7 +1061,11 @@ step_up() {
   local i
   progress sub "Ждём ответ приложения"
   for i in $(seq 1 90); do
-    curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8000/api/setup && break
+    # A checkout of the installer still points to the last published release until the next tag.
+    local health
+    health=$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/health/ready) || health=000
+    [[ $health == 200 ]] && break
+    if [[ $health == 404 ]] && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8000/api/setup; then break; fi
     (( i == 90 )) && { docker compose ps; docker compose logs --tail 30 app; return 1; }
     sleep 1
   done
@@ -1125,8 +1130,49 @@ run() {
   die "Не получилось. Исправь и запусти установку снова — данные не пропадут."
 }
 
+# Query the running SFU, not the app presence cache that disappears on a restart.
+# The server secret stays inside the container. This also works when upgrading an older client.
+check_idle_rooms() (
+  cd "$ATRIUM_DIR/deploy" || return 1
+  docker compose exec -T app python - <<'PYROOMS'
+import json, os, time, urllib.request, jwt
+def request(method, payload, grants):
+    now = int(time.time())
+    token = jwt.encode({"iss": os.environ["LIVEKIT_API_KEY"], "sub": "atrium-maintenance",
+                        "nbf": now-10, "exp": now+30, "video": grants},
+                       os.environ["LIVEKIT_API_SECRET"], algorithm="HS256")
+    url = "http://127.0.0.1:7880/twirp/livekit.RoomService/" + method
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type":"application/json", "Authorization":"Bearer "+token})
+    with urllib.request.urlopen(req, timeout=4) as response:
+        return json.load(response)
+
+for room in request("ListRooms", {}, {"roomList": True}).get("rooms", []):
+    name = room["name"]
+    if not name.startswith(("voice-", "dm-")):
+        continue
+    # Room summaries can lag behind a join. Check membership before treating a room as idle.
+    if int(room.get("numParticipants", room.get("num_participants", 0))) or request(
+            "ListParticipants", {"room": name}, {"roomAdmin": True, "room": name}).get("participants"):
+        raise SystemExit(42)
+PYROOMS
+)
+
+guard_active_calls() {
+  if (( EXISTING && DOCKER_OK )) && [[ ${ATRIUM_MAINTENANCE:-0} != 1 && -f $ATRIUM_DIR/deploy/docker-compose.yml ]]; then
+    local rc=0
+    check_idle_rooms >>"$LOG" 2>&1 || rc=$?
+    if (( rc == 42 )); then
+      die "Идёт звонок. Повтори обновление после его завершения."
+    elif (( rc != 0 )); then
+      warn "Не удалось проверить активные звонки. При обновлении возможен перерыв."
+    fi
+  fi
+}
+
 install_all() {
   [[ -n ${WIZARD:-} ]] || say
+  guard_active_calls
   if (( DOCKER_OK )); then ok "Docker уже есть"; progress "done" docker 0; else run "Docker" step_docker; fi
   if [[ ${ATRIUM_FIREWALL:-1} != 0 ]]; then run "Файрвол" step_firewall; fi
   case $SSH_PLAN in
@@ -1143,6 +1189,7 @@ install_all() {
     wait_dns
     check_dns
   fi
+  guard_active_calls
   run "Запуск" step_up
   HTTPS_OK=0
   if (( DNS_OK )); then
@@ -1207,7 +1254,7 @@ BACKUPS=/root/atrium-backups/daily
 # The data folder belongs to the app's user, so anything in it may be a planted symlink: the steps below copy, move and
 # delete names there, and never write through one. A symlink found in place of the database or a media folder is not
 # kept and is replaced like the rest.
-DATA_NAMES=(hangout.db hangout.db-wal hangout.db-shm avatars uploads)
+DATA_NAMES=(hangout.db hangout.db-wal hangout.db-shm avatars uploads sounds)
 
 # The current data, with the app stopped, into a pre-restore copy. The database is compared byte for byte: a full disk
 # can leave a short file behind. The pictures are hard links where the filesystem allows.
@@ -1228,12 +1275,22 @@ restore_keep() {
 # The chosen backup copied whole into a fresh folder next to the data.
 restore_stage() {
   local from=$1 to=$2 dir
+  [[ ! -L $from && -z $(find "$from" ! -type f ! -type d -print -quit) ]] || return 1
+  if [[ -f $from/SHA256SUMS ]]; then
+    [[ -s $from/SHA256SUMS && -d $from/media/sounds ]] || return 1
+    (cd "$from" && sha256sum -c SHA256SUMS) >>"$LOG" 2>&1 || return 1
+  fi
   rm -rf "$to" && mkdir "$to" || return
   { cp -a "$from/hangout.db" "$to/hangout.db" && cmp -s "$from/hangout.db" "$to/hangout.db"; } 2>>"$LOG" || return
-  for dir in avatars uploads; do
+  for dir in avatars uploads sounds; do
     [[ -d $from/media/$dir ]] || continue
     cp -a "$from/media/$dir" "$to/$dir" 2>>"$LOG" || return
+    diff -qr "$from/media/$dir" "$to/$dir" >>"$LOG" 2>&1 || return
   done
+  # A pre-restore copy may have uncheckpointed WAL transactions. SQLite rebuilds its own shared memory.
+  if [[ -f $from/hangout.db-wal ]]; then
+    cp -a "$from/hangout.db-wal" "$to/" && cmp -s "$from/hangout.db-wal" "$to/hangout.db-wal" || return 1
+  fi
 }
 
 # Then put in place by renames: the current names moved aside (a symlink moves as itself), the new ones moved in.
@@ -1293,6 +1350,9 @@ restore_all() {
 
   cd "$ATRIUM_DIR/deploy"
   [[ -L $data ]] && die "$data — ссылка, а не папка: restore её не трогает"
+  if [[ ! -d $BACKUPS/$pick/media/sounds ]]; then
+    line "В этой копии нет звуков. Текущие звуки останутся в копии pre-restore."
+  fi
   local saved
   saved=pre-restore-$(date +%F_%H%M%S)
   APP_DOWN=1

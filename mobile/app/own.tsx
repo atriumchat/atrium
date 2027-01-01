@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, Share, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
@@ -89,7 +89,7 @@ export default function OwnServer() {
       own.cancelMail();
       own.close();
     };
-  }, []);
+  }, [own]);
 
   // A step opened directly on mocks gets what the steps before it would have left.
   useEffect(() => {
@@ -116,7 +116,7 @@ export default function OwnServer() {
       setLink(`https://app.${domain}/?invite=${MOCK_INVITE}`);
     }
     setStep(at === 'ready' ? 'install' : (at as Step));
-  }, []);
+  }, [mocked, params.fast, params.step, turn]);
 
   function go(next: Step, isBack = false) {
     setBackwards(isBack);
@@ -221,6 +221,8 @@ export default function OwnServer() {
     });
   }
 
+  const installAfterMail = useEffectEvent(install);
+
   // The letter: waited for while this step is up; confirmed, the name points here and the install starts by itself.
   useEffect(() => {
     if (step !== 'mail' || !saved) return;
@@ -231,13 +233,13 @@ export default function OwnServer() {
       haptic.success();
       const next = { ...saved, domain: result.domain, desec: result.account };
       await own.save(next);
-      await install(next);
-    });
+      if (live) await installAfterMail(next);
+    }).catch(e => { if (live) setError(e instanceof Error ? e.message : String(e)); });
     return () => {
       live = false;
       own.cancelMail();
     };
-  }, [step]);
+  }, [step, saved, own]);
 
   function ownDomain() {
     if (!saved) return;
@@ -256,7 +258,7 @@ export default function OwnServer() {
   const [lastRun, setLastRun] = useState(false);
   useEffect(() => {
     if (ready && playing) setLastRun(true);
-  }, [ready]);
+  }, [ready, playing]);
   const installing = step === 'install' && (!ready || lastRun);
   const failed = !ready && progress && (progress.failed || progress.exit !== null) ? progress.failed || t('own.install.stopped', { code: progress.exit ?? '?' }) : null;
 
@@ -264,7 +266,10 @@ export default function OwnServer() {
   useEffect(() => {
     if (step !== 'install' || ready || failed) return;
     let live = true;
+    let pending = false;
     const poll = async () => {
+      if (!live || pending) return;
+      pending = true;
       try {
         const next = await own.readProgress();
         if (!live) return;
@@ -276,7 +281,7 @@ export default function OwnServer() {
         } else if (next.failed || next.exit !== null) haptic.error();
       } catch {
         if (live) setLost(true);
-      }
+      } finally { pending = false; }
     };
     void poll();
     const timer = setInterval(poll, 1500);
@@ -286,21 +291,24 @@ export default function OwnServer() {
       clearInterval(timer);
       sub.remove();
     };
-  }, [step, ready, failed]);
+  }, [step, ready, failed, own, saved]);
 
   useEffect(() => {
     if (!ready || reachable) return;
     let live = true;
     const origin = new URL(ready).origin;
+    let checking = false;
     const check = async () => {
+      if (checking || !live) return;
+      checking = true;
       try {
-        if (live && (await own.reachable(origin))) {
+        if ((await own.reachable(origin)) && live) {
           setReachable(true);
           haptic.success();
         }
       } catch {
         // No certificate yet or the name doesn't resolve: try again.
-      }
+      } finally { checking = false; }
     };
     void check();
     const timer = setInterval(check, 4000);
@@ -308,7 +316,7 @@ export default function OwnServer() {
       live = false;
       clearInterval(timer);
     };
-  }, [ready, reachable]);
+  }, [ready, reachable, own]);
 
   /* ---------- the server's first run ---------- */
 

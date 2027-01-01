@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { historyPath, mergeMessages, normalizeServer, parseMediaCookie, type Message } from '../src/protocol';
+import { reconcileHistory, historyPath, mergeMessages, normalizeServer, parseMediaCookie, type Message } from '../src/protocol';
 
 const message = (id: string, at: number, content = id): Message => ({ id, createdAt: at, channelId: 'room', userId: 'user', content, attachments: [] });
 
@@ -37,4 +37,19 @@ test('repeated pages and reconnect overlap retain ordering and enforce the memor
   assert.equal(output[0]?.id, 'new');
   assert.equal(new Set(output.map((m) => m.id)).size, 500);
   assert.equal(output.at(-1)?.createdAt, 1);
+});
+
+test('reconnect drops deleted messages and never pages past a gap', () => {
+  const prior = [message('kept', 90), message('gone', 82)];
+  assert.deepEqual(reconcileHistory(prior, prior, [prior[0]!], 500, false), [prior[0]]);
+  const page = Array.from({ length: 50 }, (_, n) => message(String(200-n), 200-n));
+  const received = reconcileHistory(prior, prior, page, 500, false);
+  assert.equal(received.at(-1)?.createdAt, 151);
+  assert.equal(received.length, 50);
+});
+
+test('a delayed page does not reverse edits, deliveries or removals', () => {
+  const prior = [message('a', 2), message('b', 1)];
+  const live = [message('c', 3), message('a', 2, 'changed')];
+  assert.deepEqual(reconcileHistory(prior, live, prior, 500, false), live);
 });

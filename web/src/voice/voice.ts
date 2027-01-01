@@ -1,7 +1,8 @@
-import { createLocalVideoTrack, type AudioCaptureOptions, DisconnectReason, LocalVideoTrack, Room, RoomEvent, ScreenSharePresets, Track, VideoPresets } from 'livekit-client';
-import { api } from '../api';
-import { getSocket, movedText } from '../socket';
-import { getSessionEpoch, isDmId, openDm, selectChannel, selfEntry, showError, useStore } from '../store';
+import { ConnectionState, createLocalVideoTrack, type AudioCaptureOptions, DisconnectReason, LocalVideoTrack, Room, RoomEvent, ScreenSharePresets, Track, VideoPresets } from 'livekit-client';
+import { api, ApiError } from '../api';
+import { announceVoice, getSocket, movedText } from '../socket';
+import { getSessionEpoch, isDmId, onStoreReset, openDm, selectChannel, selfEntry, showError, useStore } from '../store';
+import { attempt } from './ConnectionCheck';
 import { playSound } from './sounds';
 import { pauseVideoOffscreen } from './offscreen';
 import { closeCallOutput, openCallOutput } from './output';
@@ -9,11 +10,11 @@ import { applyNoise, callCaptureOptions, closeNoise, micTrack, noiseModeChanged,
 import { applyVolume, getPreferredDevice } from './devices';
 import { savePrefs, type VoicePrefs } from '../prefs';
 import { desktop } from '../desktop';
-import { startQualityReports, type QualityReporter } from './report';
+import { reportJoinFailure, startQualityReports, type QualityReporter } from './report';
 // Push-to-talk listens from the moment the call code loads; it calls back into applyMic() below.
 import './ptt';
 // The sensitivity gate watches the call from the moment the call code loads too.
-import './gate';
+import { holdMicOutput, micWanted, syncMicOutput } from './gate';
 import { t } from '../i18n';
 
 /** The call itself: connecting to LiveKit, the mic, camera and screen, leaving. */
@@ -44,7 +45,8 @@ function publishedCamera(room: Room) {
 function emitVoiceUpdate() {
   const { room, voiceStatus, muted, deafened, screenSharing } = get();
   if (!room || voiceStatus !== 'connected') return;
-  getSocket()?.emit('voice:update', { muted, deafened, screen: screenSharing, video: publishedCamera(room) });
+  const socket = getSocket();
+  if (socket?.connected) socket.emit('voice:update', { muted, deafened, screen: screenSharing, video: publishedCamera(room) });
 }
 
 function syncLocalMedia(room: Room) {
@@ -59,10 +61,40 @@ function syncLocalMedia(room: Room) {
   emitVoiceUpdate();
 }
 
-/** The mic is live unless muted or deafened, and, in push-to-talk mode, only while the key is held. */
-function micWanted() {
-  const { muted, deafened, voicePrefs, pttDown } = get();
-  return !muted && !deafened && (!voicePrefs.ptt || pttDown);
+// If an SDK control call stalls, don't leave the UI permanently out of sync with the sender.
+async function withDeadline<T>(operation: Promise<T>, ms = 3000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(t('voice.check.timeout'))), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function stopSending(room: Room, source: Track.Source) {
+  const track = room.localParticipant.getTrackPublication(source)?.track;
+  if (!track) return;
+  const sender = track.sender?.track;
+  if (sender) sender.enabled = false;
+  const capture = track.mediaStreamTrack;
+  capture.enabled = false;
+  try {
+    track.stop();
+  } finally {
+    capture.stop();
+    sender?.stop();
+  }
+}
+
+// A failed off command must never leave an ambiguous active publication behind.
+function safetyDisconnect(room: Room) {
+  if (get().room !== room) return;
+  set({ muted: true });
+  void leaveVoice({ silent: true });
+  showError(t('voice.err.safetyDisconnect'));
 }
 
 const micUpdates = new WeakMap<Room, Promise<void>>();
@@ -70,6 +102,7 @@ const micUpdates = new WeakMap<Room, Promise<void>>();
 export async function applyMic() {
   const { room } = get();
   if (!room) return;
+  syncMicOutput();
   const pending = micUpdates.get(room);
   if (pending) return pending;
   const update = updateMic(room);
@@ -85,6 +118,7 @@ async function updateMic(room: Room) {
     while (get().room === room) {
       await updateMicTrack(room, live);
       if (get().room !== room) return;
+      syncMicOutput();
       const wanted = micWanted();
       if (wanted === live) break;
       live = wanted;
@@ -97,7 +131,29 @@ async function updateMic(room: Room) {
 
 async function updateMicTrack(room: Room, live: boolean) {
   try {
-    await room.localParticipant.setMicrophoneEnabled(live, live ? callCaptureOptions() : undefined);
+    const local = room.localParticipant;
+    if (live && !local.getTrackPublication?.(Track.Source.Microphone) && local.createTracks) {
+      // Do not publish a delayed permission grant if the user has released PTT or left.
+      const [capture] = await local.createTracks({ audio: callCaptureOptions(), video: false });
+      if (get().room !== room || !micWanted()) {
+        capture.stop();
+        return;
+      }
+      // Do not let the sender transmit until publication has finished and intent is rechecked.
+      holdMicOutput(capture.mediaStreamTrack);
+      try {
+        await withDeadline(local.publishTrack(capture), 15_000);
+      } catch (error) {
+        capture.stop();
+        throw error;
+      }
+      if (get().room !== room) capture.stop();
+    } else if (live) {
+      await local.setMicrophoneEnabled(true, callCaptureOptions());
+    } else {
+      await withDeadline(local.setMicrophoneEnabled(false));
+      if (local.isMicrophoneEnabled) throw new Error('microphone still enabled');
+    }
   } catch (e) {
     if (get().room !== room || micWanted() !== live) return;
     // Only a mic that really didn't come on counts as muted: a publish can time out on a slow network after the
@@ -109,8 +165,10 @@ async function updateMicTrack(room: Room, live: boolean) {
           ? t('voice.err.micDenied')
           : t('voice.err.micFailed', { error: e instanceof Error ? e.message : String(e) }),
       );
-    } else if (!live && room.localParticipant.isMicrophoneEnabled) {
-      showError(t('voice.err.micOffFailed'));
+    } else if (!live) {
+      // Even a rejected mute can arrive after a processor was attached. Stop both tracks now.
+      try { stopSending(room, Track.Source.Microphone); }
+      finally { safetyDisconnect(room); }
     }
   }
 }
@@ -138,8 +196,42 @@ export async function setVoicePrefs(patch: Partial<VoicePrefs>) {
 
 let reporter: QualityReporter | null = null;
 let joiningRoom: Room | null = null;
+let joinAbort: AbortController | undefined;
+let routeProbe: AbortController | undefined;
+let lastRecovery = 0;
+
+function cancelPending() {
+  joinAbort?.abort();
+  joinAbort = undefined;
+  routeProbe?.abort();
+  routeProbe = undefined;
+}
+
+onStoreReset(() => {
+  cancelPending();
+  void joiningRoom?.disconnect().catch(() => {});
+  joiningRoom = null;
+  reporter?.drop();
+  reporter = null;
+});
+
+function sendLeave(resume = false) {
+  const socket = getSocket();
+  if (socket?.connected) socket.emit('voice:leave', { resume });
+}
+
+const transientDrops = new Set<DisconnectReason>([
+  DisconnectReason.SERVER_SHUTDOWN,
+  DisconnectReason.STATE_MISMATCH,
+  DisconnectReason.MIGRATION,
+  DisconnectReason.SIGNAL_CLOSE,
+  DisconnectReason.CONNECTION_TIMEOUT,
+  DisconnectReason.MEDIA_FAILURE,
+]);
+
 
 function resetVoice() {
+  cancelPending();
   reporter?.drop();
   reporter = null;
   closeCallOutput();
@@ -153,6 +245,9 @@ function resetVoice() {
     room: null,
     voiceChannelId: null,
     voiceStatus: 'idle',
+    voiceRecovery: null,
+    recoveryStartedAt: null,
+    routePending: false,
     joinedAt: null,
     speaking: [],
     screenSharing: false,
@@ -173,11 +268,14 @@ export function lastRoomId(): string | null {
   }
 }
 
+type SwitchRoute = { relay: boolean; grant: Awaited<ReturnType<typeof api.voiceToken>>; tokenMs: number };
+type JoinOptions = { video?: boolean; navigate?: boolean; reconnect?: boolean; route?: SwitchRoute };
+
 /**
  * Join a server voice room, or start/answer the call in a DM or group (`channelId` = DM id). `navigate`
  * opens it on screen; a reconnect in place leaves the screen alone.
  */
-export async function joinVoice(channelId: string, { video = false, navigate = true, reconnect = false } = {}) {
+export async function joinVoice(channelId: string, { video = false, navigate = true, reconnect = false, route }: JoinOptions = {}): Promise<void> {
   if (isDmId(channelId)) {
     if (navigate) openDm(channelId);
   } else {
@@ -191,7 +289,12 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
   const current = get();
   if (!reconnect && current.voiceChannelId === channelId && current.voiceStatus !== 'idle') return;
   const epoch = getSessionEpoch();
-  const leaving = leaveVoice({ silent: true });
+  const started = performance.now();
+  let tokenMs: number | undefined;
+  if (!reconnect) lastRecovery = 0;
+  const leaving = leaveVoice({ silent: true, resume: reconnect });
+  const abort = new AbortController();
+  joinAbort = abort;
   // Inside the click that joins: the context and the model start loading now, not after the first push-to-talk.
   primeNoise(true);
   const audioContext = openCallOutput();
@@ -212,7 +315,11 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     },
   });
   joiningRoom = room;
-  set({ voiceChannelId: channelId, voiceStatus: 'connecting' });
+  set({
+    voiceChannelId: channelId, voiceStatus: 'connecting', routePending: !!route, retryVoiceId: null,
+    voiceRecovery: reconnect ? 'media' : null,
+    recoveryStartedAt: reconnect ? current.recoveryStartedAt ?? Date.now() : null,
+  });
   const stillJoining = () => joiningRoom === room && getSessionEpoch() === epoch;
   room
     .on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
@@ -221,14 +328,48 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
     .on(RoomEvent.ParticipantConnected, applyVolume)
     .on(RoomEvent.LocalTrackPublished, (publication) => {
       syncLocalMedia(room);
-      if (publication.source === Track.Source.Microphone) void applyNoise();
+      if (get().room !== room) {
+        publication.track?.stop();
+        return;
+      }
+      if (publication.source === Track.Source.Microphone) {
+        syncMicOutput();
+        void applyNoise();
+      }
+    })
+    .on(RoomEvent.TrackUnmuted, (publication, participant) => {
+      if (get().room === room && participant === room.localParticipant && publication.source === Track.Source.Microphone) syncMicOutput();
     })
     .on(RoomEvent.LocalTrackUnpublished, () => syncLocalMedia(room))
+    .on(RoomEvent.ConnectionStateChanged, (state) => {
+      if (get().room !== room) return;
+      if (state === ConnectionState.SignalReconnecting || state === ConnectionState.Reconnecting) {
+        set({
+          voiceRecovery: state === ConnectionState.Reconnecting ? 'media' : 'signal',
+          recoveryStartedAt: get().recoveryStartedAt ?? Date.now(),
+        });
+      } else if (state === ConnectionState.Connected) {
+        set({ voiceRecovery: null, recoveryStartedAt: null });
+        syncMicOutput();
+        syncLocalMedia(room);
+      }
+    })
     .on(RoomEvent.Disconnected, (reason) => {
       // Only an unexpected drop lands here: leaveVoice() detaches the room from the store first.
       if (get().room !== room) return;
+      // Allow one application-level fallback only after the SDK has stopped trying.
+      // Explicit departure, duplicate identity, removal and access changes never rejoin.
+      const transient = reason === undefined || reason === DisconnectReason.UNKNOWN_REASON
+        ? !!get().voiceRecovery
+        : transientDrops.has(reason);
+      if (transient && Date.now() - lastRecovery > 60_000 && getSessionEpoch() === epoch) {
+        lastRecovery = Date.now();
+        void joinVoice(channelId, { navigate: false, reconnect: true });
+        return;
+      }
       resetVoice();
-      getSocket()?.emit('voice:leave');
+      sendLeave();
+      if (transient) set({ retryVoiceId: channelId });
       // The same person joined the same room from another tab or device, and LiveKit let only one stay.
       showError(reason === DisconnectReason.DUPLICATE_IDENTITY ? movedText() : t('voice.err.lost'));
     });
@@ -236,15 +377,30 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
   try {
     await leaving;
     if (!stillJoining()) return;
-    const { token, url } = await api.voiceToken(channelId);
+    if (reconnect && !route) {
+      await new Promise((resolve) => setTimeout(resolve, 250 + Math.random() * 750));
+      if (!stillJoining()) return;
+    }
+    const { token, url } = route?.grant ?? await api.voiceToken(channelId, abort.signal);
+    tokenMs = route?.tokenMs ?? performance.now() - started;
     if (!stillJoining()) return;
-    const relay = get().serverRelayOnly || get().voicePrefs.relayOnly;
-    await room.connect(url, token, relay ? { rtcConfig: { iceTransportPolicy: 'relay' } } : undefined);
+    const relay = get().serverRelayOnly || (route?.relay ?? get().voicePrefs.relayOnly);
+    await withDeadline(room.connect(url, token, relay ? { rtcConfig: { iceTransportPolicy: 'relay' } } : undefined), 15_000);
   } catch (e) {
     await room.disconnect().catch(() => {});
     if (stillJoining()) {
+      reportJoinFailure(channelId, started, tokenMs);
+      if (route && !(e instanceof ApiError && e.status >= 400 && e.status < 500)) {
+        // The saved preference is still the old route. Never restart camera or screen here.
+        showError(t('voice.route.rollback'));
+        return joinVoice(channelId, { navigate: false, reconnect: true });
+      }
       joiningRoom = null;
       resetVoice();
+      if (reconnect) {
+        sendLeave();
+        if (!(e instanceof ApiError && e.status >= 400 && e.status < 500)) set({ retryVoiceId: channelId });
+      }
       showError(t('voice.err.connect', { error: e instanceof Error ? e.message : String(e) }));
     }
     return;
@@ -257,19 +413,27 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
   }
 
   joiningRoom = null;
+  joinAbort = undefined;
+  if (route) {
+    const voicePrefs = { ...get().voicePrefs, relayOnly: route.relay };
+    set({ voicePrefs });
+    savePrefs(voicePrefs);
+  }
   room.remoteParticipants.forEach(applyVolume);
   const self = selfEntry(channelId);
   set((s) => ({
     room,
     voiceStatus: 'connected',
-    joinedAt: Date.now(),
+    voiceRecovery: null,
+    recoveryStartedAt: null,
+    routePending: false,
+    joinedAt: reconnect && current.joinedAt ? current.joinedAt : Date.now(),
     voiceState: self ? [...s.voiceState.filter((entry) => entry.userId !== self.userId), self] : s.voiceState,
   }));
-  reporter = startQualityReports(room, channelId);
+  reporter = startQualityReports(room, channelId, { started, tokenMs });
   pauseVideoOffscreen(room);
-  const { muted, deafened } = get();
-  getSocket()?.emit('voice:join', { channelId, muted, deafened });
-  playSound('join');
+  announceVoice(reconnect);
+  if (!reconnect) playSound('join');
   room.startAudio().catch(() => {
     // Autoplay blocked; the StartAudio button in the voice view covers this.
   });
@@ -277,23 +441,43 @@ export async function joinVoice(channelId: string, { video = false, navigate = t
   if (video && get().room === room && !get().cameraOn) await toggleCamera();
 }
 
-/**
- * Relay-only: every call goes only through our relay on 443, the path that holds on restrictive networks.
- * In a call it reconnects right away rather than waiting for the next one.
- */
+// Probe the requested path in a separate check room. Publishing the same identity twice
+// in the current room would eject the working connection before the replacement is ready.
 export async function setBypass(on: boolean) {
-  const { room, voiceChannelId } = get();
-  const connecting = joiningRoom;
-  await setVoicePrefs({ relayOnly: on });
-  const current = get();
-  if (!voiceChannelId || current.voiceChannelId !== voiceChannelId || current.room !== room || joiningRoom !== connecting || current.voicePrefs.relayOnly !== on) return;
-  await joinVoice(voiceChannelId, { video: current.cameraOn, navigate: false, reconnect: true });
+  const { room, voiceChannelId, serverRelayOnly, voicePrefs, routePending, voiceRecovery } = get();
+  if (routePending || serverRelayOnly || voicePrefs.relayOnly === on || joiningRoom || voiceRecovery) return;
+  if (!room || !voiceChannelId) return setVoicePrefs({ relayOnly: on });
+  if (get().screenSharing) return showError(t('voice.route.stopShare'));
+  const probe = new AbortController();
+  routeProbe = probe;
+  set({ routePending: true });
+  const current = () => routeProbe === probe && get().room === room && !get().serverRelayOnly && !get().voiceRecovery;
+  try {
+    const started = performance.now();
+    const grant = await api.voiceToken(voiceChannelId, probe.signal);
+    const tokenMs = performance.now() - started;
+    if (!current()) return;
+    const result = await attempt(on, probe.signal);
+    if (!current()) return;
+    if (result.state !== 'ok' || (on && !result.path?.startsWith('relay-'))) return showError(t('voice.route.unavailable'));
+    if (get().screenSharing) return showError(t('voice.route.stopShare'));
+    await joinVoice(voiceChannelId, {
+      video: get().cameraOn && !get().cameraPending, navigate: false, reconnect: true, route: { relay: on, grant, tokenMs },
+    });
+  } catch {
+    if (current()) showError(t('voice.route.unavailable'));
+  } finally {
+    if (routeProbe === probe) {
+      routeProbe = undefined;
+      set({ routePending: false });
+    }
+  }
 }
 
 /** Phones and tablets' browsers can't capture the screen. */
 export const canShareScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
-export async function leaveVoice({ silent = false } = {}) {
+export async function leaveVoice({ silent = false, resume = false } = {}) {
   const { room, voiceChannelId } = get();
   const pending = joiningRoom;
   joiningRoom = null;
@@ -302,9 +486,15 @@ export async function leaveVoice({ silent = false } = {}) {
   const last = reporter;
   // Telemetry must never keep a microphone/camera alive after hangup.
   void last?.stop().catch(() => {});
-  room?.localParticipant.trackPublications.forEach((publication) => publication.track?.stop());
+  room?.localParticipant.trackPublications.forEach(({ track }) => {
+    if (!track) return;
+    try { track.stop(); } catch {
+      track.mediaStreamTrack.stop();
+      track.sender?.track?.stop();
+    }
+  });
   resetVoice();
-  getSocket()?.emit('voice:leave');
+  sendLeave(resume);
   if (room && !silent) playSound('leave');
   await (room ?? pending)?.disconnect().catch(() => {});
 }
@@ -333,7 +523,7 @@ export async function toggleDeafen() {
 // The shared system sound without Atrium's own: otherwise everyone in the call hears their own voice back. Chrome and
 // the desktop app honour it on Windows 11 (elsewhere it is ignored); livekit's types don't list it yet.
 const sharedSound: AudioCaptureOptions & { restrictOwnAudio: boolean } = { restrictOwnAudio: true };
-const screenOperations = new WeakSet<Room>();
+const screenOperations = new WeakMap<Room, { changingSource: boolean }>();
 
 const screenNames = new WeakMap<MediaStreamTrack, string>();
 
@@ -350,16 +540,29 @@ export function screenAudioOn(room: Room | null) {
 }
 
 export async function setScreenAudio(on: boolean) {
-  const publication = get().room?.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
+  const { room } = get();
+  if (!room) return;
+  const publication = room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
   if (!publication?.track) return;
-  await (on ? publication.unmute() : publication.mute());
+  if (!on) publication.track.mediaStreamTrack.enabled = false;
+  try {
+    await withDeadline(on ? publication.unmute() : publication.mute());
+  } catch {
+    if (get().room !== room) return;
+    if (!on) safetyDisconnect(room);
+    else showError(t('voice.err.shareSound'));
+  }
 }
 
 async function screenOperation(switchSource: boolean) {
   const { room } = get();
-  if (!room || screenOperations.has(room)) return;
-  screenOperations.add(room);
+  if (!room) return;
   const enable = !room.localParticipant.isScreenShareEnabled;
+  const pending = screenOperations.get(room);
+  // A Stop click outranks an open source picker. Its eventual selection must be discarded.
+  if (pending && !(pending.changingSource && !switchSource && !enable)) return;
+  const operation = { changingSource: switchSource };
+  screenOperations.set(room, operation);
   let chosenName = '';
   const unsubscribe = desktop?.onScreenChosen?.((name) => { chosenName = name; });
   try {
@@ -367,7 +570,7 @@ async function screenOperation(switchSource: boolean) {
       const participant = room.localParticipant;
       const video = participant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
       if (!video) return;
-      const current = () => get().room === room && participant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack === video;
+      const current = () => screenOperations.get(room) === operation && get().room === room && participant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack === video;
       const options = {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: 30 },
         audio: sharedSound, systemAudio: 'include', selfBrowserSurface: 'exclude',
@@ -402,7 +605,11 @@ async function screenOperation(switchSource: boolean) {
         }
       }
     } else {
-      await room.localParticipant.setScreenShareEnabled(
+      if (!enable) {
+        stopSending(room, Track.Source.ScreenShareAudio);
+        stopSending(room, Track.Source.ScreenShare);
+      }
+      const change = room.localParticipant.setScreenShareEnabled(
         enable,
         {
           audio: sharedSound,
@@ -413,6 +620,12 @@ async function screenOperation(switchSource: boolean) {
         },
         { screenShareEncoding: ScreenSharePresets.h720fps30.encoding, screenShareSimulcastLayers: [ScreenSharePresets.h360fps15] },
       );
+      await (enable ? change : withDeadline(change));
+      if (get().room !== room) {
+        stopSending(room, Track.Source.ScreenShareAudio);
+        stopSending(room, Track.Source.ScreenShare);
+        return;
+      }
       const track = room.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack;
       if (enable && track && chosenName) screenNames.set(track, chosenName);
       const sound = enable ? room.localParticipant.getTrackPublication(Track.Source.ScreenShareAudio)?.track : undefined;
@@ -424,6 +637,7 @@ async function screenOperation(switchSource: boolean) {
       }
     }
   } catch (e) {
+    if (!enable && !switchSource) return safetyDisconnect(room);
     // Closing the screen picker throws NotAllowedError; that's a cancel, not an error. The desktop app's own picker
     // says it with an AbortError ("Invalid capture constraints"): Electron has no way to deny from there.
     const cancelled = e instanceof Error && (e.name === 'NotAllowedError' || (desktop && e.name === 'AbortError'));
@@ -432,7 +646,7 @@ async function screenOperation(switchSource: boolean) {
     }
   } finally {
     unsubscribe?.();
-    screenOperations.delete(room);
+    if (screenOperations.get(room) === operation) screenOperations.delete(room);
     syncLocalMedia(room);
   }
 }
@@ -445,21 +659,7 @@ export function switchScreenSource() {
   return screenOperation(true);
 }
 
-/** Resolves once the browser has painted the current state (at most 150 ms: hidden windows don't paint). */
-function afterPaint() {
-  return new Promise<void>((resolve) => {
-    if (document.hidden) return resolve();
-    requestAnimationFrame(() => setTimeout(resolve, 0));
-    setTimeout(resolve, 150);
-  });
-}
-
-/**
- * The screen answers the click at once and the camera catches up. On: your tile appears straight away,
- * shows the camera as soon as the device opens and only then is the video sent to the call (sending
- * takes a round trip to the server, through the relay even longer). Off: the tile goes at once and the
- * track is dropped, not muted, so nobody is left looking at a frozen frame or an empty tile.
- */
+// The camera shuts down synchronously. Signalling may finish later, fail, or never respond.
 export async function toggleCamera() {
   const { room, cameraOn, cameraPreview } = get();
   if (!room) return;
@@ -474,16 +674,15 @@ export async function toggleCamera() {
       const published = local.getTrackPublication(Track.Source.Camera)?.track;
       const capture = published?.mediaStreamTrack ?? cameraPreview;
       if (capture) cancelledCameras.add(capture);
+      if (published) stopSending(room, Track.Source.Camera);
+      cameraPreview?.stop();
       playSound('mediaOff');
       set({ cameraOn: false, cameraPending: false, cameraPreview: null });
-      const painted = afterPaint();
-      if (cameraPreview && !published) void painted.then(() => cameraPreview.stop());
-      await changeCameraPublication(room, async () => {
-        await painted;
+      await withDeadline(changeCameraPublication(room, async () => {
         if (published && local.getTrackPublication(Track.Source.Camera)?.track === published) {
           await local.unpublishTrack(published, true);
         }
-      });
+      }));
       return;
     }
 
@@ -506,11 +705,12 @@ export async function toggleCamera() {
   } catch {
     track?.stop();
     if (current()) {
-      if (!cameraOn) {
+      if (cameraOn) safetyDisconnect(room);
+      else {
         const published = local.getTrackPublication(Track.Source.Camera)?.track;
         published?.stop();
+        showError(t('voice.err.camera'));
       }
-      showError(t('voice.err.camera'));
     }
   } finally {
     if (current()) {

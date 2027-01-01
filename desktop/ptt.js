@@ -57,12 +57,17 @@ function start() {
 }
 
 function stop() {
+  target = null;
+  set(false);
   if (started) hook.uIOhook.stop();
   started = false;
 }
 
 module.exports = {
   available: () => !!hook,
+
+  release: () => set(false),
+  active: () => !!target && started && (process.platform !== 'darwin' || systemPreferences.isTrustedAccessibilityClient(false)),
 
   /** Who hears the key going down and up (the window's page). */
   onChange(callback) {
@@ -80,8 +85,17 @@ module.exports = {
         if (target.keycode === undefined && target.button === undefined) target = null;
       }
     }
-    if (target) start();
-    else stop();
+    if (!target) {
+      stop();
+      return false;
+    }
+    try {
+      start();
+      return started;
+    } catch {
+      stop();
+      return false;
+    }
   },
 
   stop,

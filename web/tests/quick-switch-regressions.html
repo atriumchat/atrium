@@ -104,7 +104,7 @@ run.onclick = async () => {
         await waitFor(() => [...fixture.querySelectorAll('button')].some((item) => item.textContent.includes(t('chat.search.runWords', { query: 'General' }))), 'search query');
         key(search, 'Enter');
       }
-      const dialog = await waitFor(() => document.querySelector('[data-slot="modal-dialog"], [data-message-search-panel]'), label + ' panel');
+      const dialog = await waitFor(() => [...document.querySelectorAll('[data-slot="modal-dialog"], [data-message-search-panel]')].find(node => !node.closest('[inert]')), label + ' panel');
       const control = dialog.querySelector('input, button');
       control.focus();
       if (dialog.tagName === 'ASIDE') {

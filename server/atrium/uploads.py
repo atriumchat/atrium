@@ -31,7 +31,7 @@ from .config import (
     UPLOAD_BYTES_PER_DAY,
     UPLOAD_DIR,
 )
-from .errors import ApiError
+from .errors import ApiError, Rejected
 from .db import connect_db, execute, now_ms, query
 from .auth import UPLOADS_BY_USER, current_user, media_user
 from .media import remove_media_files
@@ -142,10 +142,16 @@ def attachment_out(upload: dict) -> dict:
     return out
 
 
-def claim_uploads(ids: list[str], scope: str) -> None:
-    """Images become visible to whoever can read the conversation they were sent to."""
+def claim_uploads(conn, user_id: str, ids: list[str], scope: str) -> None:
+    """Claim in the same transaction as the message and its receipt, or roll the whole send back."""
     if ids:
-        execute(f"UPDATE uploads SET scope = ? WHERE id IN ({', '.join('?' * len(ids))})", (scope, *ids))
+        marks = ", ".join("?" * len(ids))
+        result = conn.execute(
+            f"UPDATE uploads SET scope = ? WHERE user_id = ? AND scope IS NULL AND id IN ({marks})",
+            (scope, user_id, *ids),
+        )
+        if result.rowcount != len(ids):
+            raise Rejected("fileMissing", "Файл не найден, прикрепи его ещё раз")
 
 
 def can_see_upload(user_id: str, upload: dict) -> bool:

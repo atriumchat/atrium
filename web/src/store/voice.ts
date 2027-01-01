@@ -48,6 +48,11 @@ export type VoiceSlice = {
   /** Voice room id or DM id of the call we're in. */
   voiceChannelId: string | null;
   voiceStatus: 'idle' | 'connecting' | 'connected';
+  /** Keep the room mounted while LiveKit negotiates recovery. */
+  voiceRecovery: 'signal' | 'media' | null;
+  recoveryStartedAt: number | null;
+  routePending: boolean;
+  retryVoiceId: string | null;
   joinedAt: number | null;
   muted: boolean;
   deafened: boolean;
@@ -84,6 +89,10 @@ export function voiceSlice(): VoiceSlice {
     room: null,
     voiceChannelId: null,
     voiceStatus: 'idle',
+    voiceRecovery: null,
+    recoveryStartedAt: null,
+    routePending: false,
+    retryVoiceId: null,
     joinedAt: null,
     muted: false,
     deafened: false,

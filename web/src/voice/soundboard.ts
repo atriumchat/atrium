@@ -182,9 +182,16 @@ function endPlay(play: Play) {
  * which ones were mine. A preview is the listener's own and stays: muting the soundboard doesn't end it.
  */
 export function stopCallSounds({ clearOwn = true } = {}) {
-  for (const play of [...playing]) if (play !== preview?.play) play.stop();
+  // Local stop invokes the same end callback as a natural end. Detach it from the room's
+  // playback first, and expire the remaining Stop action against the original start time.
   latestPlay.clear();
-  if (clearOwn && get().myPlaying) set({ myPlaying: null });
+  const mine = get().myPlaying;
+  for (const play of [...playing]) if (play !== preview?.play) play.stop();
+  if (clearOwn && mine) set({ myPlaying: null });
+  else if (mine) {
+    const remaining = (mine.duration || MY_PLAY_FALLBACK) - (Date.now() - mine.at);
+    setTimeout(() => clearMyPlay(mine.playId), Math.max(0, remaining));
+  }
 }
 
 /** A short clip from its decoded buffer, through the shared context; `range` keeps only its chosen part. */
@@ -658,7 +665,9 @@ export function onSoundPlayed(event: SoundPlayedEvent) {
     );
   }
   if (!hear) return;
-  const endMine = mine ? () => clearMyPlay(event.playId) : undefined;
+  const endMine = mine ? () => {
+    if (latestPlay.get(event.userId) === event.playId) clearMyPlay(event.playId);
+  } : undefined;
   if (isLong(event.durationMs)) {
     playLong(event.url, event.volume, at, event.userId, endMine);
     return;

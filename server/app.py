@@ -6,6 +6,7 @@ Run locally:  .venv/bin/uvicorn app:app --port 8000 --reload
 """
 
 import asyncio
+import sqlite3
 
 import socketio
 from fastapi import FastAPI, Request
@@ -14,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from atrium import channels, discord_import, dms, expressions, realtime, roles, server, sounds, uploads, users
 from atrium.config import WEB_DIST
-from atrium.db import init_db
+from atrium.db import init_db, query
 from atrium.errors import ApiError
 from atrium.realtime import sio
 from atrium.telemetry import ping_loop
@@ -26,6 +27,21 @@ init_db()
 api = FastAPI(title="Hangout", docs_url=None, redoc_url=None, openapi_url=None)
 for module in (users, server, uploads, dms, channels, roles, discord_import, realtime, sounds, expressions):
     api.include_router(module.router)
+
+
+# Process liveness must not depend on the DB or SFU. Readiness tests a real schema query.
+@api.get("/api/health/live")
+async def live():
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+@api.get("/api/health/ready")
+def ready():
+    try:
+        query("SELECT id FROM users LIMIT 1")
+    except sqlite3.Error:
+        return JSONResponse({"ok": False}, status_code=503, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
 @api.exception_handler(ApiError)

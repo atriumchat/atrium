@@ -130,6 +130,7 @@ export type Dm = {
 
 /** A call going on in a DM or group. */
 export type CallState = {
+  callId?: string | null;
   dmId: string;
   participants: VoiceEntry[];
   /** People being rung right now. */
@@ -138,6 +139,7 @@ export type CallState = {
 };
 
 export type Bootstrap = {
+  messageReceipts?: boolean;
   me: User;
   users: User[];
   channels: Channel[];

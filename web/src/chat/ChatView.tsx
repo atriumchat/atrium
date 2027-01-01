@@ -1,17 +1,18 @@
-import { Fragment, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type Ref } from 'react';
+import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { Button, Input, ScrollShadow, TextField } from '@heroui/react';
 import { ArrowUpIcon, PlusIcon } from '@heroicons/react/24/solid';
 import { MessageTools, PinsButton, QUICK_REACTIONS, useMessageMenu } from './MessageTools';
 import { openMessage } from './messageNavigation';
-import { forgetUnreadMarker } from '../store/chat';
+import { forgetUnreadMarker, readMessagePage } from '../store/chat';
 import { api } from '../api';
-import { addDm, getSessionEpoch, mergeMessages, openFriends, openPicker, PAGE_SIZE, refreshDms, setEditing, setHasMore, setReplyingTo, showError, useNameColor, useStore, voiceMembers } from '../store';
-import { deleteMessage, editMessage, sendMessage, sendTyping, toggleReaction } from '../socket';
+import { addDm, getSessionEpoch, mergeMessages, openFriends, openPicker, refreshDms, setEditing, setHasMore, setReplyingTo, showError, useNameColor, useStore, voiceMembers } from '../store';
+import { deleteMessage, editMessage, sendTyping, toggleReaction } from '../socket';
 import { joinVoice, leaveVoice } from '../voice/voice';
 import { dayDivider, fullStamp, sameDay, timeOf } from './format';
 import { localeOf, useT } from '../i18n';
 import { useIsMobile } from '../hooks';
-import type { Dm, Message, Upload, User } from '../types';
+import type { Dm, Message, User } from '../types';
 import { Avatar } from '../ui/Avatar';
 import { DmAvatar } from '../ui/DmAvatar';
 import { ChannelHeader, HeaderIcon } from '../shell/ChannelHeader';
@@ -28,6 +29,7 @@ import { EmojiText, isEmojiOnly } from '../ui/EmojiText';
 import { ExpressionPicker } from './ExpressionPicker';
 import type { Gif } from './giphy';
 import { ensureHistory } from './history';
+import { deliver, dismissSend, useUnsent, type PendingFile } from './outbox';
 import { invitedRoom, Markdown, mentionsToNames, namesToMentions, plainText } from '../ui/Markdown';
 import { RoomCard } from '../voice/RoomCard';
 import { RoundButton } from '../ui/ui';
@@ -58,9 +60,10 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
   const dm = useStore((s) => (isDm ? s.dms.find((d) => d.id === conversation.id) : undefined));
   const isGroup = dm?.kind === 'group';
 
-  const scrollRef = useRef<HTMLDivElement>(null);
+  // A cached conversation may already have hundreds of items on its first render. Attach the
+  // virtualizer after the scroll element exists, including when switching desktop/phone layouts.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const stickToBottom = useRef(true);
-  const restoreFromBottom = useRef<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadingOlderRef = useRef(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -111,29 +114,10 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
   }, [channel.id, conversation.kind, historyAttempt, loaded]);
 
   const keepPinned = useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (restoreFromBottom.current !== null) {
-      el.scrollTop = el.scrollHeight - restoreFromBottom.current;
-      restoreFromBottom.current = null;
-    } else if (stickToBottom.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, []);
+    if (scroller && stickToBottom.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [scroller]);
 
   useLayoutEffect(keepPinned, [messages, loaded, keepPinned]);
-
-  // Opened from the inbox: scroll to that message and flash it once it's in the list.
-  const jumpTo = useStore((s) => s.jumpTo);
-  useEffect(() => {
-    if (!jumpTo || !messages?.some((m) => m.id === jumpTo)) return;
-    const el = document.getElementById(`msg-${jumpTo}`);
-    if (!el) return;
-    stickToBottom.current = false;
-    el.scrollIntoView({ block: 'center' });
-    el.animate([{ backgroundColor: 'rgba(255,255,255,0.12)' }, { backgroundColor: 'transparent' }], { duration: 1600 });
-    useStore.setState({ jumpTo: null });
-  }, [jumpTo, messages]);
 
   async function loadOlder() {
     const oldest = messages?.[0];
@@ -142,12 +126,10 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
-      const list = await fetchHistory(conversation, oldest);
+      const { list, hasMore: older } = await readMessagePage(channel.id, () => fetchHistory(conversation, oldest));
       if (epoch !== getSessionEpoch()) return;
-      const el = scrollRef.current;
-      restoreFromBottom.current = el ? el.scrollHeight - el.scrollTop : null;
       mergeMessages(channel.id, list);
-      setHasMore(channel.id, list.length === PAGE_SIZE);
+      setHasMore(channel.id, older);
     } catch (e) {
       if (epoch === getSessionEpoch()) showError(t('chat.loadFailed', { error: e instanceof Error ? e.message : String(e) }));
     } finally {
@@ -220,14 +202,14 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
       }}>{t('chat.search.latest')}</button>}
       {/* Messages fade out under the header and over the composer instead of being cut off; only on a side that has more. */}
       <ScrollShadow
-        ref={scrollRef}
+        ref={setScroller}
         size={32}
         onScroll={(e) => {
           const el = e.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           if (el.scrollTop < 120 && hasMore) loadOlder();
         }}
-        className="flex flex-1 flex-col overflow-y-auto px-[calc(var(--app-pane-inset)-8px)] pb-2"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-[calc(var(--app-pane-inset)-8px)] pb-2 [overflow-anchor:none]"
       >
         {/* Nothing written yet: the conversation's drawing in the middle instead of the header at the top. */}
         {loaded && !hasMore && list.length === 0 ? (
@@ -248,54 +230,41 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
             }}>{t('chat.retryHistory')}</Button>
           </div>
         )}
-        {!context && loaded && !hasMore && list.length > 0 && (
-          <div className="px-2 pb-2 pt-6">
-            {isGroup && dm ? (
-              <>
-                <DmAvatar dm={dm} size={72} />
-                <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{channel.title}</h2>
-                <p className="text-[15px] text-muted">{t('chat.intro.group', { title: channel.title })}</p>
-              </>
-            ) : isDm ? (
-              <>
-                <Avatar user={peer} size={72} />
-                <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{channel.title}</h2>
-                <p className="text-[15px] text-muted">{t('chat.intro.dm', { title: channel.title })}</p>
-              </>
-            ) : room ? (
-              <>
-                <h2 className="truncate text-[22px] font-light leading-8 tracking-[-0.4px]">{channel.title}</h2>
-                <p className="text-[15px] text-muted">{t('chat.start.room')}</p>
-              </>
-            ) : (
-              <>
-                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-default text-foreground">
-                  <HashIcon size={32} />
-                </span>
-                <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{t('chat.intro.welcome', { title: channel.title })}</h2>
-                <p className="text-[15px] text-muted">{t('chat.intro.channel')}</p>
-              </>
+        {scroller && !!list.length && (
+          <MessageTimeline list={list} fresh={fresh} divider={divider} scroller={scroller} pinned={stickToBottom}>
+            {!context && loaded && !hasMore && (
+              <div className="px-2 pb-2 pt-6">
+                {isGroup && dm ? (
+                  <>
+                    <DmAvatar dm={dm} size={72} />
+                    <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{channel.title}</h2>
+                    <p className="text-[15px] text-muted">{t('chat.intro.group', { title: channel.title })}</p>
+                  </>
+                ) : isDm ? (
+                  <>
+                    <Avatar user={peer} size={72} />
+                    <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{channel.title}</h2>
+                    <p className="text-[15px] text-muted">{t('chat.intro.dm', { title: channel.title })}</p>
+                  </>
+                ) : room ? (
+                  <>
+                    <h2 className="truncate text-[22px] font-light leading-8 tracking-[-0.4px]">{channel.title}</h2>
+                    <p className="text-[15px] text-muted">{t('chat.start.room')}</p>
+                  </>
+                ) : (
+                  <>
+                    <span className="flex h-16 w-16 items-center justify-center rounded-full bg-default text-foreground">
+                      <HashIcon size={32} />
+                    </span>
+                    <h2 className="mt-3 truncate text-[28px] font-light leading-9 tracking-[-0.6px]">{t('chat.intro.welcome', { title: channel.title })}</h2>
+                    <p className="text-[15px] text-muted">{t('chat.intro.channel')}</p>
+                  </>
+                )}
+              </div>
             )}
-          </div>
+            {hasMore && <div className="h-6 shrink-0 text-center text-[13px] leading-6 text-muted">{loadingOlder ? t('chat.loadingOlder') : ''}</div>}
+          </MessageTimeline>
         )}
-        {hasMore && <div className="h-6 shrink-0 text-center text-[13px] leading-6 text-muted">{loadingOlder ? t('chat.loadingOlder') : ''}</div>}
-
-        {list.map((m, i) => {
-          const prev = list[i - 1];
-          const newDay = !prev || !sameDay(prev.createdAt, m.createdAt);
-          const startsGroup = newDay || prev.userId !== m.userId || m.createdAt - prev.createdAt > GROUP_GAP;
-          return (
-            <Fragment key={m.id}>
-              {newDay && (
-                <div className="flex justify-center pb-1 pt-5" role="separator">
-                  <span className="rounded-full bg-default px-3 py-1 text-[12px] font-medium text-muted">{dayDivider(m.createdAt)}</span>
-                </div>
-              )}
-              {m.id === divider && <div role="separator" className="my-2 flex items-center gap-2 px-3 text-xs font-medium text-accent before:h-px before:flex-1 before:bg-current after:h-px after:flex-1 after:bg-current">{t('chat.tools.divider')}</div>}
-              <MessageRow message={m} startsGroup={startsGroup || m.id === divider} fresh={fresh.has(m.id)} />
-            </Fragment>
-          );
-        })}
       </ScrollShadow>
 
       <TypingLine channelId={channel.id} onVisibilityChange={keepPinned} />
@@ -310,6 +279,108 @@ export function ChatView({ conversation, room = false }: { conversation: Convers
           if (context) useStore.setState({ searchContext: null });
         }}
       />
+    </div>
+  );
+}
+
+/** Stable message ids anchor the viewport during prepends. The first row owns the variable-height intro.
+ * Keep the editor and keyboard focus mounted even if a wheel scroll takes them out of the visible window.
+ * The virtualizer only re-renders this subtree on scroll, never the composer or its file previews. */
+function MessageTimeline({ list, fresh, divider, scroller, pinned, children }: {
+  list: Message[];
+  fresh: ReadonlySet<string>;
+  divider?: string | null;
+  scroller: HTMLDivElement;
+  pinned: RefObject<boolean>;
+  children: ReactNode;
+}) {
+  const { t } = useT();
+  const editing = useStore((s) => s.editingId);
+  const jumpTo = useStore((s) => s.jumpTo);
+  const [focused, setFocused] = useState<string | null>(null);
+  const getItemKey = useCallback((index: number) => list[index].id, [list]);
+  const rangeExtractor = useCallback((range: Range) => {
+    const indices = defaultRangeExtractor(range);
+    for (const id of [editing, focused]) {
+      if (!id) continue;
+      const index = list.findIndex((m) => m.id === id);
+      if (index !== -1 && !indices.includes(index)) indices.push(index);
+    }
+    return indices.sort((a, b) => a - b);
+  }, [editing, focused, list]);
+  const rows = useVirtualizer({
+    count: list.length,
+    getScrollElement: () => scroller,
+    getItemKey,
+    estimateSize: () => 48,
+    // On a remount the very first virtual rows must be the latest, before any measurements
+    // of the old top rows can move the viewport. Include the 8px padding below the timeline.
+    initialOffset: (view) => list.length > 50 ? Math.max(0, view.getTotalSize() - scroller.clientHeight + 8) : 0,
+    anchorTo: 'end',
+    followOnAppend: true,
+    scrollEndThreshold: 80,
+    overscan: 12,
+    rangeExtractor,
+  });
+
+  useLayoutEffect(() => {
+    // After a prepend the old first row loses its day and sender headings. Compensate for that
+    // shrink even when it straddles the fold, but don't jump for an image growing below it.
+    rows.shouldAdjustScrollPositionOnItemSizeChange = (item, delta, view) => {
+      const top = view.scrollOffset ?? 0;
+      return item.end <= top || (item.start <= top && (delta < 0 || !view.itemSizeCache.has(item.key)));
+    };
+  }, [rows]);
+
+  // Jump by index first. A search result hundreds of rows away has no DOM element yet.
+  const target = jumpTo ? list.findIndex((m) => m.id === jumpTo) : -1;
+  useEffect(() => {
+    if (!jumpTo || target < 0) return;
+    pinned.current = false;
+    let active = true;
+    rows.scrollToIndex(target, {
+      align: 'center',
+      onSettled: () => {
+        if (!active || useStore.getState().jumpTo !== jumpTo) return;
+        const el = document.getElementById(`msg-${jumpTo}`);
+        if (el) {
+          el.scrollIntoView({ block: 'center' });
+          el.animate([{ backgroundColor: 'rgba(255,255,255,0.12)' }, { backgroundColor: 'transparent' }], { duration: 1600 });
+        }
+        useStore.setState({ jumpTo: null });
+      },
+    });
+    return () => { active = false; };
+  }, [jumpTo, target, pinned, rows]);
+
+  const windowed = list.length > 50;
+  // The first page stays in normal flow, including during the very first frame before measurement.
+  const visible = windowed ? rows.getVirtualItems() : list.map((_, index) => ({ index, start: 0 }));
+  return (
+    <div className="relative shrink-0" style={windowed ? { height: rows.getTotalSize() } : undefined}>
+      {visible.map(({ index, start }) => {
+        const m = list[index];
+        const prev = list[index - 1];
+        const newDay = !prev || !sameDay(prev.createdAt, m.createdAt);
+        const startsGroup = newDay || prev.userId !== m.userId || m.createdAt - prev.createdAt > GROUP_GAP;
+        return (
+          <div key={m.id} ref={rows.measureElement} data-index={index}
+            className="flow-root w-full"
+            style={windowed ? { position: 'absolute', top: start } : undefined}
+            onFocusCapture={() => setFocused(m.id)}
+            onBlurCapture={() => setFocused(null)}
+          >
+            {index === 0 && children}
+            {newDay && (
+              <div className="flex justify-center pb-1 pt-5" role="separator">
+                <span className="rounded-full bg-default px-3 py-1 text-[12px] font-medium text-muted">{dayDivider(m.createdAt)}</span>
+              </div>
+            )}
+            {m.id === divider && <div role="separator" className="my-2 flex items-center gap-2 px-3 text-xs font-medium text-accent before:h-px before:flex-1 before:bg-current after:h-px after:flex-1 after:bg-current">{t('chat.tools.divider')}</div>}
+            <MessageRow message={m} startsGroup={startsGroup || m.id === divider} fresh={fresh.has(m.id)} />
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -480,12 +551,19 @@ function OngoingCall() {
  * Which messages arrived while this channel was open: the ones appended after the newest one seen so far (a new
  * message from someone, or my own just sent). Whatever was there when it loaded, what loading older history
  * prepends, a jump or a search context that swaps the whole list, all stay plain, so only a live arrival animates
- * (a rise of 4px, which never changes the row's height, so the pinned scroll doesn't move). Once fresh, always
- * fresh: the class stays and the animation has long finished by the time anything re-renders it.
+ * (a rise of 4px, which never changes the row's height). Drop the marker once the animation is over
+ * so remounting a virtual row never replays old arrivals.
  */
 function useFreshIds(list: Message[], enabled: boolean): ReadonlySet<string> {
   const [seen, setSeen] = useState<{ last: string | null; fresh: ReadonlySet<string> } | null>(null);
   const last = list.length ? list[list.length - 1].id : null;
+  const arrivals = seen?.fresh;
+  useEffect(() => {
+    if (!arrivals?.size) return;
+    const timer = window.setTimeout(() => setSeen((old) =>
+      old?.fresh === arrivals ? { ...old, fresh: NONE } : old), 600);
+    return () => clearTimeout(timer);
+  }, [arrivals]);
   if (!enabled) {
     if (seen) setSeen(null);
     return NONE;
@@ -501,7 +579,7 @@ function useFreshIds(list: Message[], enabled: boolean): ReadonlySet<string> {
     setSeen({ last, fresh: seen.fresh });
     return seen.fresh;
   }
-  const next = new Set(seen.fresh);
+  const next = new Set([...seen.fresh].slice(-50));
   for (const m of list.slice(at + 1)) next.add(m.id);
   setSeen({ last, fresh: next });
   return next;
@@ -855,42 +933,7 @@ function TypingLine({ channelId, onVisibilityChange }: { channelId: string; onVi
 
 type ComposerHandle = { addFiles: (files: File[]) => void };
 
-/** An attached picture or file: shown at once, sendable once the upload has finished. */
-type PendingFile = { key: string; name: string; size: number; image?: boolean; preview?: string; upload?: Upload };
-
 type MentionOption = { id: string; label: string; user?: User };
-
-/*
- * A message leaves the composer the moment it is sent. Sends go out one at a time per chat, in order. One the server
- * didn't take stays here as "not sent" (text, files, reply) until retried or dismissed, so nothing typed is lost and
- * nothing already in the field is overwritten.
- */
-type OutgoingMessage = { key: string; channel: string; text: string; content: string; files: PendingFile[]; gif?: Gif; answering?: string };
-
-const sendQueues = new Map<string, Promise<unknown>>();
-let failedSends: OutgoingMessage[] = [];
-const failedListeners = new Set<() => void>();
-const setFailedSends = (next: OutgoingMessage[]) => {
-  failedSends = next;
-  failedListeners.forEach((listener) => listener());
-};
-useStore.subscribe((state, previous) => {
-  if (state.me?.id !== previous.me?.id) {
-    sendQueues.clear();
-    setFailedSends([]);
-  }
-});
-
-function deliver(message: OutgoingMessage) {
-  const epoch = getSessionEpoch();
-  const run = (sendQueues.get(message.channel) ?? Promise.resolve()).then(async () => {
-    if (epoch !== getSessionEpoch()) return;
-    const sent = await sendMessage(message.channel, message.content, message.files.map((file) => file.upload!.id), message.answering, message.gif?.id);
-    if (epoch !== getSessionEpoch()) return;
-    if (!sent) setFailedSends([...failedSends.filter((m) => m.key !== message.key), message]);
-  });
-  sendQueues.set(message.channel, run);
-}
 
 function revokePreview(file: PendingFile) {
   if (file.preview?.startsWith('blob:')) URL.revokeObjectURL(file.preview);
@@ -905,7 +948,7 @@ function isHeic(file: File) {
  * What's typed and not sent, per conversation, for this tab only: it lives through a reload (an update reloads the
  * window on its own) and a hop to another chat and back, and goes with the tab.
  */
-const DRAFT_KEY = (id: string) => `atrium_draft:${id}`;
+const DRAFT_KEY = (id: string) => `atrium_draft:${useStore.getState().me?.id}:${id}`;
 
 function loadDraft(id: string): string {
   try {
@@ -932,13 +975,7 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
   const [gif, setGif] = useState<Gif | undefined>();
   const klipyKey = useStore((s) => s.klipyKey);
   const [sendingExpression, setSendingExpression] = useState(false);
-  const failed = useSyncExternalStore(
-    (listener) => {
-      failedListeners.add(listener);
-      return () => failedListeners.delete(listener);
-    },
-    () => failedSends,
-  ).filter((m) => m.channel === id);
+  const failed = useUnsent(id);
   const [caret, setCaret] = useState(0);
   const [pick, setPick] = useState(0);
   const [dismissedMention, setDismissedMention] = useState<string | null>(null);
@@ -1079,7 +1116,7 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
     const answering = replyId;
     setSendingExpression(true);
     try {
-      const sent = await sendMessage(id, '', [], answering, gifId, stickerId);
+      const sent = await deliver({ key: crypto.randomUUID(), channel: id, text: '', content: '', files: [], answering, gifId, stickerId });
       if (!sent || epoch !== getSessionEpoch()) return;
       if (useStore.getState().replyingTo[id] === answering) setReplyingTo(id, null);
       onSend();
@@ -1098,7 +1135,7 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
     if (!canSend || justSent.current) return;
     justSent.current = true;
     const files = pending.map((file) => ({ ...file, preview: file.preview ? file.upload?.previewUrl ?? file.upload?.url : undefined }));
-    deliver({ key: crypto.randomUUID(), channel: id, text, content: namesToMentions(text.trim(), users), files, gif, answering: replyId });
+    void deliver({ key: crypto.randomUUID(), channel: id, text, content: namesToMentions(text.trim(), users), files, gif, answering: replyId });
     // The field is free again at once; the message is in the queue.
     pending.forEach(revokePreview);
     setText('');
@@ -1107,12 +1144,6 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
     setCaret(0);
     saveDraft(id, '');
     if (replyId) setReplyingTo(id, null);
-    onSend();
-  }
-
-  function retry(message: OutgoingMessage) {
-    setFailedSends(failedSends.filter((m) => m.key !== message.key));
-    deliver(message);
     onSend();
   }
 
@@ -1162,14 +1193,14 @@ function Composer(props: { ref: Ref<ComposerHandle>; id: string; placeholder: st
       <div data-chat-composer className="flex min-w-0 flex-col rounded-control bg-default">
         {failed.map((m) => (
           <div key={m.key} role="alert" className="mx-3 mt-3 flex animate-gx-rise-fast items-center gap-2 rounded-row bg-white/[0.06] py-1 pl-2 pr-1 text-[13px]">
-            <span className="shrink-0 text-danger">{t('chat.unsent')}</span>
+            <span className="max-w-[45%] text-danger">{t(m.delivery === 'checking' ? 'chat.deliveryChecking' : m.delivery === 'unknown' ? 'chat.deliveryUnknown' : 'chat.unsent')}</span>
             <span className="min-w-0 flex-1 truncate text-muted">{m.text.trim() || m.gif?.title || m.files[0]?.name || t('chat.attachmentLower')}</span>
-            <button type="button" onClick={() => retry(m)} className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-foreground hover:bg-white/10">
+            {m.delivery !== 'checking' && <button type="button" onClick={() => { void deliver(m); onSend(); }} className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-foreground hover:bg-white/10">
               {t('chat.unsentRetry')}
-            </button>
-            <button type="button" aria-label={t('chat.unsentDismiss')} onClick={() => setFailedSends(failedSends.filter((f) => f.key !== m.key))} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/10 hover:text-foreground">
+            </button>}
+            {m.delivery !== 'checking' && <button type="button" aria-label={t('chat.unsentDismiss')} onClick={() => dismissSend(m.key)} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-white/10 hover:text-foreground">
               <XIcon size={14} strokeWidth={2.5} />
-            </button>
+            </button>}
           </div>
         ))}
         {replyTo && (

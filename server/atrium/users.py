@@ -913,6 +913,7 @@ def bootstrap(request: Request, response: Response, user: dict = Depends(current
         "stickers": sticker_catalog(),
         "customEmoji": emoji_catalog(),
         "relayOnly": RELAY_ONLY,
+        "messageReceipts": True,
         # On a public demo everyone but the admin is a guest: no password they know, so none is asked for.
         "isGuest": GUEST_MODE and not is_admin(user),
         **access_payload(user["id"]),

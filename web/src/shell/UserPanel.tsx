@@ -5,6 +5,7 @@ import { dmTitle, isDmId, openDm, selectChannel, useStore } from '../store';
 import { leaveVoice, screenSource, setVoicePrefs, toggleCamera, toggleDeafen, toggleMute, toggleScreenShare } from '../voice/voice';
 import { Avatar } from '../ui/Avatar';
 import { useCallStats } from '../voice/stats';
+import { RecoveryStatus, RetryCall } from '../voice/Recovery';
 import { BypassHint, CallQuality } from '../voice/Bypass';
 import { DeviceMenu, SettingsMenu } from './SettingsMenu';
 import { MeCard, statusLabel } from './MeCard';
@@ -41,6 +42,8 @@ function VoiceStatus() {
   const { t } = useT();
   const channelId = useStore((s) => s.voiceChannelId);
   const status = useStore((s) => s.voiceStatus);
+  const recovering = useStore((s) => !!s.voiceRecovery);
+  const syncing = useStore((s) => s.syncStatus !== 'online');
   // "room / server" for a voice room, the person or group for a call in DMs.
   const where = useStore((s) => {
     const channel = s.channels.find((c) => c.id === s.voiceChannelId);
@@ -52,7 +55,7 @@ function VoiceStatus() {
   const screenSharing = useStore((s) => s.screenSharing);
   const source = useStore((s) => (s.screenSharing ? screenSource(s.room) : ''));
   const stats = useCallStats(!!channelId);
-  if (!channelId) return null;
+  if (!channelId) return <RetryCall />;
   const connected = status === 'connected';
 
   return (
@@ -70,9 +73,10 @@ function VoiceStatus() {
         <CallQuality stats={stats} connected={connected} />
         <button onClick={() => (isDmId(channelId) ? openDm(channelId) : selectChannel(channelId))} className="min-w-0 flex-1 text-left">
           <span className={`block text-[14px] font-medium ${connected ? 'text-foreground' : 'text-warning'}`}>
-            {connected ? t('shell.call.connected') : t('shell.call.connecting')}
+            {recovering ? <RecoveryStatus /> : connected ? t('shell.call.connected') : t('shell.call.connecting')}
           </span>
           <span className="block truncate text-[12px] text-muted hover:underline">{where}</span>
+          {connected && syncing && !recovering && <span role="status" className="block text-[12px] text-warning">{t('voice.recovery.socket')}</span>}
         </button>
         <NoiseButton />
         <RoundButton size="sm" tone="ghost" label={t('shell.call.disconnect')} onPress={() => leaveVoice()} className="hover:text-danger">

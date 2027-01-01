@@ -109,7 +109,7 @@ run.onclick = async () => {
   const token = getToken();
   const oldHasFocus = document.hasFocus;
   document.hasFocus = () => true;
-  const historyDraftKey = 'atrium_draft:' + channel.id;
+  const historyDraftKey = 'atrium_draft:' + me.id + ':' + channel.id;
   const priorDraft = sessionStorage.getItem(historyDraftKey);
   sessionStorage.removeItem(historyDraftKey);
   try {
@@ -274,6 +274,32 @@ run.onclick = async () => {
       fixture.querySelector('[role=alert] button').click();
       await waitFor(() => sent.length === 2 && !fixture.querySelector('[role=alert]'));
       equal(sent, [['Text to retry', ['upload-id']], ['Text to retry', ['upload-id']]]);
+    });
+
+    await check('An ambiguous delivery retries the original key and clears the saved outbox only on confirmation', async () => {
+      connectSocket('fixture', () => {});
+      const socket = getSocket();
+      socket.connected = true;
+      const response = deferred();
+      const attempts = [];
+      socket.emitWithAck = async (event, data) => {
+        if (event !== 'message:send') return { ok: true };
+        attempts.push(data.clientMessageId);
+        if (attempts.length === 1) throw new Error('lost acknowledgment after commit');
+        return response.promise;
+      };
+      patch({ messageReceipts: true, hasMore: { [channel.id]: false } });
+      mount(h(ChatView, { conversation }));
+      const editor = fixture.querySelector('textarea');
+      flushSync(() => change(editor, 'original'));
+      flushSync(() => key(editor, 'Enter'));
+      await waitFor(() => attempts.length === 2 && fixture.textContent.includes(t('chat.deliveryChecking')));
+      const outboxKey = 'atrium_outbox:' + me.id;
+      const saved = JSON.parse(sessionStorage.getItem(outboxKey));
+      equal([!!attempts[0], attempts[0], saved[0].key], [true, attempts[1], attempts[1]]);
+      response.resolve({ ok: true, message: message('original') });
+      await waitFor(() => !fixture.querySelector('[role=alert]') && !sessionStorage.getItem(outboxKey));
+      equal(get().messages[channel.id].length, 1);
     });
 
     await check('A slow edit submits once and its success does not close a different editor', async () => {

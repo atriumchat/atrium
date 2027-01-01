@@ -10,6 +10,7 @@ import { onStoreReset, showError, useStore } from '../store';
 import { t, type Key } from '../i18n';
 import type { NoiseMode } from '../prefs';
 import { getPreferredDevice } from './devices';
+import { holdMicOutput, micOutputWanted, syncMicOutput } from './gate';
 import {
   NoiseFailure,
   SILENT_PEAK,
@@ -221,6 +222,7 @@ export function applyNoise(): Promise<void> {
         do {
           reconcileAgain = false;
           await reconcileOnce();
+          syncMicOutput();
         } while (reconcileAgain);
       } catch (e) {
         // A microphone that will not reopen is the call's own failure to report, not a suppressor one.
@@ -504,14 +506,15 @@ function startWatchdog(made: Session, track: LocalAudioTrack, processor: StrongP
     // is clearly producing sound: fan noise that the model has already silenced is not a broken sender, and int16
     // rounding turns very quiet audio into zeros.
     ticks++;
-    if (ticks % 4 === 0 && !track.isMuted && output.rmsDb > -60 && track.sender) {
+    if (!micOutputWanted()) quietUpstream = 0;
+    if (ticks % 4 === 0 && micOutputWanted() && !track.isMuted && output.rmsDb > -60 && track.sender) {
       void track.sender.getStats().then((report) => {
         let level: number | undefined;
         report.forEach((stat) => {
           const source = stat as RTCStats & { audioLevel?: number; kind?: string };
           if (source.type === 'media-source' && source.kind === 'audio' && typeof source.audioLevel === 'number') level = source.audioLevel;
         });
-        if (level === undefined || session !== made) return;
+        if (level === undefined || session !== made || !micOutputWanted()) return;
         quietUpstream = level < SILENT_PEAK ? quietUpstream + 1 : 0;
         if (quietUpstream >= 3) void fail(track, 'sender');
       }, () => undefined);
@@ -594,6 +597,7 @@ class GainProcessor implements TrackProcessor<Track.Kind.Audio, AudioProcessorOp
     this.destination = ctx.createMediaStreamDestination();
     this.gain.connect(this.destination);
     this.processedTrack = this.destination.stream.getAudioTracks()[0];
+    if (!micOutputWanted()) holdMicOutput(this.processedTrack);
   }
 
   async init({ track }: AudioProcessorOptions) {
@@ -700,6 +704,7 @@ class StrongProcessor implements TrackProcessor<Track.Kind.Audio, AudioProcessor
     this.sup.output.connect(destination);
     this.destination = destination;
     this.processedTrack = destination.stream.getAudioTracks()[0];
+    if (!micOutputWanted()) holdMicOutput(this.processedTrack);
   }
 
   private attach(track: MediaStreamTrack) {

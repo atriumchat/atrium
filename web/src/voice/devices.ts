@@ -81,27 +81,22 @@ export async function listDevices(kind: DeviceKind, requestPermissions = true): 
 export async function setPreferredDevice(kind: DeviceKind, deviceId: string) {
   const system = deviceId === 'default';
   const { room } = get();
-  if (kind === 'videoinput' && room) {
+  if (room) {
     try {
-      if (!await room.switchActiveDevice(kind, deviceId, !system)) {
+      if (!await room.switchActiveDevice(kind, system && kind === 'audiooutput' ? '' : deviceId, !system)) {
         showError(t('voice.err.device'));
-        return;
+        return false;
       }
     } catch {
       showError(t('voice.err.device'));
-      return;
+      return false;
     }
   }
   try {
     if (system) localStorage.removeItem(DEVICE_KEYS[kind]);
     else localStorage.setItem(DEVICE_KEYS[kind], deviceId);
   } catch {
-    // Not persisted, but still applied to the current call below.
+    // The device is already in use. It will not persist beyond this session.
   }
-  if (!room || kind === 'videoinput') return;
-  try {
-    await room.switchActiveDevice(kind, system && kind === 'audiooutput' ? '' : deviceId, !system);
-  } catch {
-    showError(t('voice.err.device'));
-  }
+  return true;
 }

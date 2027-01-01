@@ -12,3 +12,8 @@ export const demo = match?.[1] as 'signin' | 'key' | 'reset' | 'where' | 'metro'
 export const demoPlatform = match?.[1] === 'where' ? (match[2] as Platform | undefined) : undefined;
 export const DEMO_KEY: NewKey = { key: 'K7QM-2XPA-9DHR-T4WC', name: 'Тимур', serverName: 'Подвал' };
 export const DEMO_RESET_TOKEN = 'demo';
+
+// Design work, development only: #step=server (or code, admin, key, discord, invite) opens that step with made-up answers and
+// nothing sent to the server.
+const DEMO_HASH = import.meta.env.DEV ? window.location.hash.match(/step=(intro|code|server|admin|key|early|discord|invite|done)\b/)?.[1] : undefined;
+export const DEMO = (DEMO_HASH === 'intro' ? 'server' : DEMO_HASH === 'done' ? 'invite' : DEMO_HASH) as import('@atrium/setup').FirstRunStep | undefined;

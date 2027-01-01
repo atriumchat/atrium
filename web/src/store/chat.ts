@@ -85,8 +85,36 @@ export function mergeMessages(channelId: string, incoming: Message[]) {
   set((s) => ({ messages: { ...s.messages, [channelId]: merged(s.messages[channelId], incoming) } }));
 }
 
+// Replay socket mutations that landed after this HTTP request started, even when the old
+// message was not in the cache yet. Release each journal with its request, also on timeout.
+type PageChanges = Map<string, Partial<Message> | null>;
+const pendingPages = new Map<string, Set<PageChanges>>();
+
+export async function readMessagePage(channelId: string, fetchPage: () => Promise<Message[]>) {
+  const changes: PageChanges = new Map();
+  const readers = pendingPages.get(channelId) ?? new Set<PageChanges>();
+  pendingPages.set(channelId, readers);
+  readers.add(changes);
+  try {
+    const rows = await fetchPage();
+    const list = rows.filter((m) => changes.get(m.id) !== null).map((m) => {
+      const patch = changes.get(m.id);
+      const item = patch ? { ...m, ...patch } : m;
+      const replyId = item.replyTo?.id;
+      return replyId && changes.get(replyId) === null ? { ...item, replyTo: { id: replyId, deleted: true as const } } : item;
+    });
+    return { list, hasMore: rows.length === PAGE_SIZE };
+  } finally {
+    readers.delete(changes);
+    if (!readers.size) pendingPages.delete(channelId);
+  }
+}
+
 /** Replace a message in place (after an edit or a reaction), keeping its position. */
 export function patchMessage(channelId: string, id: string, patch: Partial<Message>) {
+  pendingPages.get(channelId)?.forEach((changes) => {
+    if (changes.get(id) !== null) changes.set(id, { ...changes.get(id), ...patch });
+  });
   set((s) => {
     const update = (list: Message[]) => list.map((m) => m.id === id ? { ...m, ...patch } : m);
     const context = s.searchContext;
@@ -100,6 +128,7 @@ export function patchMessage(channelId: string, id: string, patch: Partial<Messa
 
 /** A deleted message disappears, and replies to it say so. */
 export function removeMessage(channelId: string, id: string) {
+  pendingPages.get(channelId)?.forEach((changes) => changes.set(id, null));
   set((s) => {
     const remove = (list: Message[]) => list.filter((m) => m.id !== id)
       .map((m) => (m.replyTo?.id === id ? { ...m, replyTo: { id, deleted: true as const } } : m));

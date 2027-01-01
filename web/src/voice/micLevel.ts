@@ -1,3 +1,5 @@
+import { showError } from '../store';
+import { t } from '../i18n';
 import { getPreferredDevice } from './devices';
 
 /**
@@ -10,7 +12,7 @@ type Listener = (db: number) => void;
 
 const listeners = new Set<Listener>();
 let running: { stop: () => void; device: string | undefined } | null = null;
-let starting = 0;
+let starting: object | null = null;
 
 export function watchMic(listener: Listener): () => void {
   listeners.add(listener);
@@ -22,13 +24,15 @@ export function watchMic(listener: Listener): () => void {
 }
 
 function stop() {
-  starting++;
+  starting = null;
   running?.stop();
   running = null;
 }
 
 async function start() {
-  const ticket = ++starting;
+  // Invalidate only the previous attempt. A stopped meter must be startable again.
+  const ticket = {};
+  starting = ticket;
   const device = getPreferredDevice('audioinput');
   let stream: MediaStream;
   try {
@@ -38,14 +42,25 @@ async function start() {
       audio: { deviceId: device ? { exact: device } : undefined, echoCancellation: true, noiseSuppression: false, autoGainControl: false },
     });
   } catch {
-    if (ticket === starting) starting = 0;
+    if (ticket === starting) {
+      starting = null;
+      showError(t('voice.err.meter'));
+    }
     return;
   }
   if (ticket !== starting || !listeners.size) {
     stream.getTracks().forEach((track) => track.stop());
     return;
   }
-  const context = new AudioContext();
+  starting = null;
+  let context: AudioContext;
+  try {
+    context = new AudioContext();
+  } catch {
+    showError(t('voice.err.meter'));
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
   void context.resume().catch(() => undefined);
   const source = context.createMediaStreamSource(stream);
   const analyser = context.createAnalyser();
@@ -74,5 +89,4 @@ async function start() {
       void context.close();
     },
   };
-  starting = 0;
 }

@@ -112,6 +112,36 @@ def can_see_channel(user_id: str, channel_id: str) -> bool:
     )
 
 
+def visibility_groups(private_ids: set[str]) -> dict[frozenset[str], list[str]]:
+    """Batch current grants and group recipients by identical visible private channels. No stale ACL cache."""
+    users = online_users()
+    if not private_ids or everyone_is_admin():
+        return {frozenset(private_ids): [user_room(u) for u in users]} if users else {}
+    unrestricted = {r["id"] for r in query("SELECT id FROM users WHERE is_admin = 1")}
+    see_all = {r["id"] for r in query("SELECT id, permissions FROM roles") if "seeAllChannels" in json.loads(r["permissions"])}
+    if see_all:
+        marks = ",".join("?" * len(see_all))
+        unrestricted.update(r["user_id"] for r in query(f"SELECT user_id FROM user_roles WHERE role_id IN ({marks})", tuple(see_all)))
+    grants: dict[str, set[str]] = {}
+    ids = tuple(private_ids)
+    for start in range(0, len(ids), 400):
+        batch = ids[start:start + 400]
+        marks = ",".join("?" * len(batch))
+        for grant in query(
+            f"""SELECT user_id, channel_id FROM channel_users WHERE channel_id IN ({marks})
+                UNION ALL SELECT ur.user_id, cr.channel_id FROM user_roles ur JOIN channel_roles cr
+                ON cr.role_id = ur.role_id WHERE cr.channel_id IN ({marks})""",
+            (*batch, *batch),
+        ):
+            if grant["user_id"] in users:
+                grants.setdefault(grant["user_id"], set()).add(grant["channel_id"])
+    groups: dict[frozenset[str], list[str]] = {}
+    for uid in users:
+        visible = private_ids if uid in unrestricted else grants.get(uid, set())
+        groups.setdefault(frozenset(visible), []).append(user_room(uid))
+    return groups
+
+
 def channel_viewers(channel_id: str) -> list[str] | None:
     """Everyone who sees a private channel, or None for a public one (it goes to everybody)."""
     rows = query("SELECT private FROM channels WHERE id = ?", (channel_id,))

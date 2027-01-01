@@ -12,9 +12,10 @@ import { Avatar } from '../ui/Avatar';
 import { CallDuration } from '../voice/CallDuration';
 import { ServerMark } from '../ui/Logo';
 import { RoundButton } from '../ui/ui';
-import { UpdateBanner } from './UpdateBanner';
+import { SyncBanner, UpdateBanner } from './UpdateBanner';
 import { YouTab } from './YouTab';
 import { usePush } from '../ui/PushPage';
+import { RecoveryStatus, RetryCall } from '../voice/Recovery';
 import { BypassHint } from '../voice/Bypass';
 import { useCallStats } from '../voice/stats';
 import { HomeFilledIcon, HomeIcon, MicIcon, MicSlashIcon, PhoneDownIcon, PlusIcon, SearchIcon, SignalIcon, UsersIcon } from '../ui/icons';
@@ -32,8 +33,8 @@ export function MobileShell() {
   const push = usePush(detail, closeDetail);
 
   return (
-    <div className="relative h-dvh overflow-hidden bg-window">
-      <div ref={push.underRef} className="absolute inset-0 flex flex-col pt-[env(safe-area-inset-top)]" aria-hidden={detail}>
+    <div className="relative h-full overflow-hidden bg-window">
+      <div ref={push.underRef} className="absolute inset-0 flex flex-col pt-[env(safe-area-inset-top)]" aria-hidden={detail} inert={detail}>
         <div className="relative flex min-h-0 flex-1 flex-col">
           {/* The three tabs stay mounted and are only hidden: switching is instant, nothing reloads or blinks,
               and each keeps its scroll. */}
@@ -43,6 +44,7 @@ export function MobileShell() {
             </div>
           ))}
         </div>
+        {!detail && <SyncBanner />}
         <UpdateBanner />
         <CallPill />
         <TabBar />
@@ -54,6 +56,7 @@ export function MobileShell() {
           className="absolute inset-0 flex flex-col bg-window pt-[env(safe-area-inset-top)] shadow-[-12px_0_32px_rgba(0,0,0,0.45)]"
           {...push.swipe}
         >
+          {detail && <SyncBanner />}
           <CallBar />
           <div className="flex min-h-0 flex-1 flex-col">{mode === 'home' ? <HomeContent /> : <ServerContent />}</div>
         </div>
@@ -83,12 +86,13 @@ function CallPill() {
   const { t } = useT();
   const { id, name, open } = useCallPlace();
   const status = useStore((s) => s.voiceStatus);
+  const recovering = useStore((s) => !!s.voiceRecovery);
   const micOff = useStore((s) => s.muted || s.deafened);
   const users = useStore((s) => s.users);
   const meId = useStore((s) => s.me?.id);
   const voiceState = useStore((s) => s.voiceState);
   const stats = useCallStats(!!id);
-  if (!id) return null;
+  if (!id) return <RetryCall />;
   const connected = status === 'connected';
   const inside = voiceMembers(voiceState, id).map((e) => e.userId);
   const faces = meId ? [meId, ...inside.filter((u) => u !== meId)] : inside;
@@ -108,7 +112,7 @@ function CallPill() {
           <span className="min-w-0">
             <span className="block truncate text-[14px] font-semibold leading-5">{name}</span>
             <span className={`block text-[12px] leading-4 tabular-nums ${connected ? 'text-success' : 'text-warning'}`}>
-              {connected ? (
+              {recovering ? <RecoveryStatus compact /> : connected ? (
                 <>
                   {t('shell.call.inVoice')} · <CallDuration />
                 </>
@@ -134,21 +138,23 @@ function CallBar() {
   const { t } = useT();
   const { id, name, open } = useCallPlace();
   const status = useStore((s) => s.voiceStatus);
+  const recovering = useStore((s) => !!s.voiceRecovery);
   const micOff = useStore((s) => s.muted || s.deafened);
   const viewing = useStore((s) => s.mobileDetail && (s.mode === 'server' ? s.selectedChannelId : s.homeView) === s.voiceChannelId);
   // Hidden while you're looking at the call itself: no stats to poll then.
   const stats = useCallStats(!!id && !viewing);
-  if (!id || viewing) return null;
+  if (!id) return <RetryCall />;
+  if (viewing) return recovering ? <div className="shrink-0 bg-warning/10 px-2 py-1 text-center text-sm"><RecoveryStatus /></div> : null;
   const connected = status === 'connected';
 
   return (
     <div className="shrink-0 border-b border-separator bg-success/10 py-1.5 pl-3 pr-2">
     <div className="flex items-center gap-2">
       <button onClick={open} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-        <SignalIcon size={18} className={connected ? 'text-success' : 'text-warning'} />
+        <SignalIcon size={18} className={connected && !recovering ? 'text-success' : 'text-warning'} />
         <span className="min-w-0">
           <span className={`block text-[14px] font-medium leading-5 ${connected ? 'text-success' : 'text-warning'}`}>
-            {connected ? t('shell.call.connected') : t('shell.call.connecting')}
+            {recovering ? <RecoveryStatus compact /> : connected ? t('shell.call.connected') : t('shell.call.connecting')}
           </span>
           <span className="block truncate text-[12px] tabular-nums text-muted">
             {name}

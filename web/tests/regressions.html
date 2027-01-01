@@ -4,7 +4,7 @@
 <button id="run">Run checks</button> <textarea id="editor" aria-label="PTT typing test"></textarea><pre id="output">Ready</pre>
 <script>window.atriumDesktop={ptt:{watch(){},onChange(fn){window.pttEvent=fn;}}};</script>
 <script type="module">
-import {useStore,initStore,resetStore,mergeMessages,refreshFriends,refreshDms} from '/src/store/index.ts';
+import {useStore,initStore,resetStore,mergeMessages,removeMessage,patchMessage,refreshFriends,refreshDms} from '/src/store/index.ts';
 import {api} from '/src/api.ts';
 import {useMyInvite} from '/src/people/Invites.tsx';
 import {createElement} from 'react';
@@ -39,6 +39,26 @@ document.getElementById('run').onclick=async()=>{
  });
  await check('Empty refresh removes known stale history',async()=>{
   api.messages=async()=>[];await refreshNewest('channel','channel');equal(ids(),[]);
+ });
+ await check('Late history preserves deletion, edits, reactions and replies received over the socket',async()=>{
+  const list=[message('old',1),message('edited',2),{...message('reply',3),replyTo:{id:'old',content:'old'}}];
+  useStore.setState({messages:{channel:list},hasMore:{channel:false}});
+  const response=deferred();api.messages=()=>response.promise;
+  const pending=refreshNewest('channel','channel');
+  removeMessage('channel','old');
+  patchMessage('channel','edited',{content:'fresh'});
+  patchMessage('channel','edited',{reactions:[{emoji:'🎉',users:['A']}]});
+  response.resolve(list);await pending;
+  const [edited,reply]=useStore.getState().messages.channel;
+  equal(ids(),['edited','reply']);
+  equal([edited.content,edited.reactions[0].emoji,reply.replyTo.deleted],['fresh','🎉',true]);
+ });
+ await check('Overlapping refreshes never restore an earlier response',async()=>{
+  const old=deferred();api.messages=()=>old.promise;
+  const pending=refreshNewest('channel','channel');
+  api.messages=async()=>[message('latest',5)];await refreshNewest('channel','channel');
+  old.resolve([message('obsolete',4)]);await pending;
+  equal(ids(),['latest']);
  });
  await check('Full refresh preserves older pages on overlap',async()=>{
   const page=Array.from({length:50},(_,i)=>message('item-'+i,100+i));
@@ -114,6 +134,9 @@ document.getElementById('run').onclick=async()=>{
    useStore.setState({voicePrefs:{ptt:true,pttKey:'F13',noise:'browser'}});window.pttEvent(true);await Promise.resolve();
    assert(useStore.getState().pttDown&&mic.includes(true),'F13 failed');
    window.pttEvent(false);await Promise.resolve();assert(!useStore.getState().pttDown&&mic.at(-1)===false,'release failed');
+   window.pttEvent(true);assert(useStore.getState().pttDown,'fixture did not press PTT');
+   window.dispatchEvent(new Event('blur'));
+   assert(!useStore.getState().pttDown,'unconfirmed native hook retained PTT after blur');
   }finally{document.hasFocus=oldHasFocus;useStore.setState({room:null,voiceChannelId:null,voiceStatus:'idle'});}
  });
  }finally{Object.assign(api,saved);resetStore();document.getElementById('run').disabled=false;}

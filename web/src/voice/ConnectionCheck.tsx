@@ -7,9 +7,9 @@ import { Row } from '../ui/settings';
 import { t, useT } from '../i18n';
 
 /**
- * Do calls get through from here? Three tries against the server's LiveKit, each in a room of one:
- * the normal way (whatever path the browser finds), then forced through the relay — that's the
- * TURN-over-TLS-on-443 path that has to work when everything else is blocked.
+ * Do calls get through from here? Two tries against the server's LiveKit, each in a room of one:
+ * the normal way (whatever path the browser finds), then forced through the relay.
+ * The selected candidate pair distinguishes TURN over UDP, TCP or TLS.
  */
 
 type Result = { state: 'wait' | 'run' | 'ok' | 'fail'; ms?: number; rtt?: number; path?: CallPath; error?: string };
@@ -21,12 +21,15 @@ async function describe(room: Room): Promise<{ path?: CallPath; rtt?: number }> 
 }
 
 /** One try at a call in a room of one: normally, or forced through the relay on 443. */
-export async function attempt(relayOnly: boolean): Promise<Result> {
+export async function attempt(relayOnly: boolean, signal?: AbortSignal): Promise<Result> {
   const started = performance.now();
   let room: Room | undefined;
   let timer = 0;
+  const cancel = () => { void room?.disconnect().catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
-    const { token, url } = await api.checkToken();
+    const { token, url } = await api.checkToken(signal);
+    signal?.throwIfAborted();
     room = new Room();
     await Promise.race([
       room.connect(url, token, { autoSubscribe: false, rtcConfig: relayOnly ? { iceTransportPolicy: 'relay' } : undefined }),
@@ -39,6 +42,7 @@ export async function attempt(relayOnly: boolean): Promise<Result> {
   } catch (e) {
     return { state: 'fail', error: e instanceof Error ? e.message : String(e) };
   } finally {
+    signal?.removeEventListener('abort', cancel);
     clearTimeout(timer);
     await room?.disconnect().catch(() => {});
   }
@@ -53,20 +57,20 @@ export function ConnectionCheck({ onDone }: { onDone?: (ok: boolean) => void }) 
   done.current = onDone;
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       setNormal({ state: 'run' });
-      const a = await attempt(false);
-      if (cancelled) return;
+      const a = await attempt(false, controller.signal);
+      if (controller.signal.aborted) return;
       setNormal(a);
       setRelay({ state: 'run' });
-      const b = await attempt(true);
-      if (cancelled) return;
+      const b = await attempt(true, controller.signal);
+      if (controller.signal.aborted) return;
       setRelay(b);
       done.current?.(a.state === 'ok' || b.state === 'ok');
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, []);
 

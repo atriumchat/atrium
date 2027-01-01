@@ -10,7 +10,7 @@ export type DesecError =
   | { code: 'badEmail' | 'badName' | 'other' | 'accountDenied'; said: string }
   | { code: 'notAccepted'; status: number };
 
-export type Answer = { status: number; json: any; text?: string };
+export type Answer = { status: number; json: Record<string, unknown> | null; text?: string };
 
 /** The account, with the name in it; deSEC mails the link and asks the captcha on its page, not here. */
 export const registerBody = ({ name, email, password }: { name: string; email: string; password: string }) => ({

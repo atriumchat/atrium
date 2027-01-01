@@ -4,6 +4,7 @@ import { get, resetStore, set, useStore } from './core';
 /** You: who you're signed in as and your status. */
 export type AccountSlice = {
   me: User | null;
+  messageReceipts: boolean;
   myStatus: MyStatus;
   myStatusText: string;
   /** When a timed "do not disturb" / "invisible" runs out (ms); null = until changed. */
@@ -19,6 +20,7 @@ export type AccountSlice = {
 export function accountSlice(): AccountSlice {
   return {
     me: null,
+    messageReceipts: false,
     myStatus: 'online',
     myStatusText: '',
     myStatusUntil: null,
@@ -62,6 +64,7 @@ export function initStore(data: Bootstrap) {
     stickers: data.stickers ?? [],
     customEmoji: data.customEmoji ?? {},
     me: data.me,
+    messageReceipts: !!data.messageReceipts,
     users: Object.fromEntries(data.users.map((u) => [u.id, u])),
     channels: data.channels,
     categories: data.categories ?? [],

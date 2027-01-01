@@ -38,9 +38,9 @@ async def send_layout(user: dict | None = None) -> list[dict]:
     if not any(c["private"] for c in channels):
         await sio.emit("channels", channels)
     else:
-        for user_id in online_users():
-            hidden = hidden_channels(user_id)
-            await sio.emit("channels", [c for c in channels if c["id"] not in hidden], to=user_room(user_id))
+        private = {c["id"] for c in channels if c["private"]}
+        for visible, recipients in visibility_groups(private).items():
+            await sio.emit("channels", [c for c in channels if not c["private"] or c["id"] in visible], to=recipients)
     return channels_for(user["id"]) if user else channels
 
 
@@ -235,25 +235,35 @@ def unread_snapshot(user: dict) -> dict:
     conversations += [("dm_messages", "dm_id", r["dm_id"]) for r in query("SELECT dm_id FROM dm_members WHERE user_id = ?", (user["id"],))]
     with connect_db() as conn:
         markers = {r["conversation_id"]: r for r in conn.execute("SELECT * FROM unread_markers WHERE user_id = ?", (user["id"],))}
-        for table, column, cid in conversations:
-            marker = markers.get(cid)
-            if marker:
-                predicate = "(created_at, id) >= (?, ?) AND (user_id != ? OR id = ?)"
-                params = (marker["message_at"], marker["message_id"], user["id"], marker["message_id"])
-                manual[cid] = marker["token"]
-            else:
-                predicate = "created_at > ? AND user_id != ?"
-                params = (marks.get(cid, user["createdAt"]), user["id"])
-            rows = conn.execute(
-                f"SELECT id, content FROM {table} WHERE {column} = ? AND {predicate} ORDER BY created_at, id LIMIT ?",
-                (cid, *params, MAX_COUNT),
-            ).fetchall()
-            if rows:
-                first[cid] = rows[0]["id"]
-                unread[cid] = len(rows)
-                count = sum(f"<@{user['id']}>" in r["content"] or "<@all>" in r["content"] for r in rows)
-                if count:
-                    mentions[cid] = count
+        # Keep each time-index scan bounded to MAX_COUNT. A window over all messages would read
+        # the entire history of every channel on a new installation. 128 * 7 fits SQLite's 999 bind limit.
+        for start in range(0, len(conversations), 128):
+            selects, bindings = [], []
+            for table, column, cid in conversations[start:start + 128]:
+                marker = markers.get(cid)
+                if marker:
+                    predicate = "(created_at, id) >= (?, ?) AND (user_id != ? OR id = ?)"
+                    params = (marker["message_at"], marker["message_id"], user["id"], marker["message_id"])
+                    manual[cid] = marker["token"]
+                else:
+                    predicate = "created_at > ? AND user_id != ?"
+                    params = (marks.get(cid, user["createdAt"]), user["id"])
+                # The sortable prefix picks the first id even for ties on created_at. Return
+                # one small aggregate per chat rather than copying thousands of messages to Python.
+                selects.append(
+                    "SELECT ? AS cid, substr(min(printf('%020d', created_at) || id), 21) AS first, count(*) AS n, "
+                    "sum(instr(content, ?) > 0 OR instr(content, '<@all>') > 0) AS mentioned "
+                    f"FROM (SELECT id, content, created_at FROM {table} WHERE {column} = ? "
+                    f"AND {predicate} ORDER BY created_at, id LIMIT {MAX_COUNT})"
+                )
+                bindings.extend((cid, f"<@{user['id']}>", cid, *params))
+            for row in conn.execute(" UNION ALL ".join(selects), bindings):
+                cid = row["cid"]
+                if row["n"]:
+                    first[cid] = row["first"]
+                    unread[cid] = row["n"]
+                if row["mentioned"]:
+                    mentions[cid] = row["mentioned"]
     return {"unread": unread, "mentions": mentions, "firstUnread": first, "manualUnread": manual}
 
 
@@ -700,4 +710,4 @@ async def move_channel(channel_id: str, body: ChannelCategoryIn, user: dict = De
 from .dms import dm_for, dm_rooms
 from .uploads import attachment_out, remove_upload_files
 from .realtime import send_voice_state, sio, user_room, voice
-from .roles import access_of, can, can_see_channel, channels_for, emit_channel, hidden_channels, keep_myself, online_users, save_channel_access
+from .roles import access_of, can, can_see_channel, channels_for, emit_channel, hidden_channels, keep_myself, save_channel_access, visibility_groups

@@ -3,6 +3,15 @@ import type { shell as source } from '../ru/shell';
 
 /** Same keys as ru/shell.ts: `satisfies` fails tsc on a missing or extra key. */
 export const shell = {
+  'shell.sync.offline': 'Chat and participant updates are paused',
+  'shell.sync.syncing': 'Syncing chat and participants…',
+  'shell.sync.failed': 'Could not sync chat and participants',
+  'shell.audio.speaking': 'Speaking',
+  'shell.audio.muted': 'Microphone muted',
+  'shell.audio.deafened': 'Deafened',
+  'shell.audio.input': 'Input',
+  'shell.audio.processed': 'After processing',
+  'shell.audio.active': 'Currently using {name}',
   'shell.sidebar.search': 'Find a channel or room',
   'shell.sidebar.noResults.title': 'Nothing found',
   'shell.sidebar.noResults.text': 'No channels or rooms by that name',

@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import type { CallState, Channel, CustomEmoji, Message, MyStatus, Permission, Reaction, Role, Sticker, User, VoiceEntry, Category } from './types';
-import { api, setToken } from './api';
+import { api, ApiError, setToken } from './api';
 import { desktop } from './desktop';
 import { errorText, t } from './i18n';
 import {
@@ -10,10 +10,12 @@ import {
   dmTitle,
   isDmId,
   markTyping,
+  mergeMessages,
   openConversationId,
   pageActive,
   patchMessage,
   receiveMessage,
+  readMessagePage,
   removeMessage,
   refreshDms,
   refreshFriends,
@@ -107,36 +109,60 @@ if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', readOpenConversation);
 }
 
-/*
- * Catching up after a reconnect: messages sent while we were away never reached us. The open conversation gets
- * its newest page again, the other loaded ones are dropped and load fresh when opened, and the unread counts
- * come from the server. Everyone reconnects together after a server restart, so each client waits 0–3 s first.
- */
+// A new transport invalidates every outstanding attempt on the old one. A single
+// temporary failure must not leave the UI connected with a stale conversation.
 let everConnected = false;
+let syncGeneration = 0;
 let catchUpTimer: ReturnType<typeof setTimeout> | null = null;
+const lastBeforeDrop = new Map<string, string>();
 
-function scheduleCatchUp() {
+function cancelCatchUp() {
+  syncGeneration++;
   if (catchUpTimer) clearTimeout(catchUpTimer);
-  catchUpTimer = setTimeout(() => {
-    catchUpTimer = null;
-    void catchUp();
-  }, Math.random() * 3000);
+  catchUpTimer = null;
 }
 
-async function catchUp() {
+function scheduleCatchUp(attempt = 0, immediate = false) {
+  cancelCatchUp();
+  const generation = syncGeneration;
+  useStore.setState({ syncStatus: 'syncing' });
+  const delay = attempt ? 500 * 2 ** (attempt - 1) + Math.random() * 300 : Math.random() * 1500;
+  catchUpTimer = setTimeout(() => {
+    catchUpTimer = null;
+    if (!socket?.connected || generation !== syncGeneration) return;
+    void catchUp(generation).catch((error) => {
+      if (generation !== syncGeneration || !socket?.connected) return;
+      if (error instanceof ApiError && error.status === 401 && Date.now() > ignoreAuthErrorsUntil) {
+        unauthorized();
+        return;
+      }
+      if (attempt < 4) scheduleCatchUp(attempt + 1);
+      else useStore.setState({ syncStatus: 'failed' });
+    });
+  }, immediate ? 0 : delay);
+}
+
+export function retrySync() {
+  if (!socket?.connected) socket?.connect();
+  else {
+    scheduleCatchUp(0, true);
+    announceVoice(true);
+  }
+}
+
+async function catchUp(generation = syncGeneration) {
   const epoch = getSessionEpoch();
+  const current = () => epoch === getSessionEpoch() && generation === syncGeneration;
+  const data = await api.bootstrap();
+  if (!current()) return;
   try {
-    const data = await api.bootstrap();
-    if (epoch !== getSessionEpoch()) return;
     serverCounts = true;
     initStore(data);
-  } catch {
-    return;
   } finally {
     serverCounts = false;
   }
-  await Promise.all([refreshFriends(), refreshDms()]);
-  if (epoch !== getSessionEpoch()) return;
+  await Promise.all([refreshFriends(true), refreshDms(true)]);
+  if (!current()) return;
   const { voiceChannelId, channels, dms } = useStore.getState();
   if (voiceChannelId && !channels.some((c) => c.id === voiceChannelId) && !dms.some((d) => d.id === voiceChannelId)) {
     void leaveVoice({ silent: true });
@@ -144,13 +170,59 @@ async function catchUp() {
   const open = openConversationId();
   const { hasMore } = useStore.getState();
   for (const id of Object.keys(hasMore)) if (id !== open) invalidateHistory(id);
-  if (open && hasMore[open] !== undefined) {
-    await refreshNewest(open, isDmId(open) ? 'dm' : 'channel').catch(() => {
-      // Still offline or the server is busy: the next reconnect tries again.
-    });
-  }
-  if (epoch !== getSessionEpoch()) return;
+  if (open) await refreshNewest(open, isDmId(open) ? 'dm' : 'channel', lastBeforeDrop.get(open));
+  if (!current()) return;
+  lastBeforeDrop.clear();
+  useStore.setState({ syncStatus: 'online' });
   readOpenConversation();
+}
+
+let voiceAnnouncement = 0;
+let announceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelAnnouncement() {
+  voiceAnnouncement++;
+  if (announceTimer) clearTimeout(announceTimer);
+  announceTimer = null;
+}
+
+/** Reconcile voice membership on the current socket. A reconnect must never restart DM ringing. */
+export function announceVoice(resume = false) {
+  cancelAnnouncement();
+  const client = socket;
+  const { room, voiceChannelId } = useStore.getState();
+  if (!client?.connected || !room || !voiceChannelId) return;
+  const generation = voiceAnnouncement;
+  const current = () => generation === voiceAnnouncement && client === socket && client.connected && useStore.getState().room === room;
+  async function send(attempt: number) {
+    if (!client || !current()) return;
+    const { muted, deafened, screenSharing: screen, cameraOn: video } = useStore.getState();
+    let retry = 500 * 2 ** attempt;
+    try {
+      const ack = await client.timeout(5000).emitWithAck('voice:join', { channelId: voiceChannelId, muted, deafened, video, screen, resume });
+      if (!current() || ack?.ok || ack?.code === 'superseded') return;
+      if (ack == null) {
+        // Earlier servers accept joins but ignore the video/screen fields.
+        const now = useStore.getState();
+        client.emit('voice:update', { screen: now.screenSharing, video: now.cameraOn });
+        return;
+      }
+      if (ack.code === 'noCall') {
+        void leaveVoice({ silent: true });
+        showError(errorText(ack.code, ack.error));
+        return;
+      }
+      if (Number.isFinite(ack.retryAfter)) retry = Math.max(retry, Math.min(15_000, ack.retryAfter * 1000));
+    } catch {
+      if (!current()) return;
+    }
+    if (attempt >= 3) {
+      useStore.setState({ syncStatus: 'failed' });
+      return;
+    }
+    announceTimer = setTimeout(() => void send(attempt + 1), retry + Math.random() * 250);
+  }
+  void send(0);
 }
 
 export function getSocket() {
@@ -183,28 +255,32 @@ export function connectSocket(token: string, onUnauthorized: () => void) {
 
   socket.on('connect', () => {
     if (everConnected) scheduleCatchUp();
-    everConnected = true;
-    // A reconnect usually means the server restarted for a deploy: maybe there's a newer site.
-    checkSiteUpdate();
-    // Anything private may have changed while we were offline.
-    refreshFriends();
-    refreshDms();
-    // The server forgets voice presence when a socket drops; re-announce it after a reconnect.
-    const { voiceChannelId, voiceStatus, muted, deafened, screenSharing, cameraOn } = useStore.getState();
-    if (voiceChannelId && voiceStatus === 'connected') {
-      socket?.emit('voice:join', { channelId: voiceChannelId, muted, deafened });
-      socket?.emit('voice:update', { screen: screenSharing, video: cameraOn });
+    else {
+      useStore.setState({ syncStatus: 'online' });
+      void refreshFriends();
+      void refreshDms();
     }
+    everConnected = true;
+    void checkSiteUpdate();
+    announceVoice(true);
   });
 
-  // Calls may end while we're offline; the server resends the live ones on reconnect.
-  // A stop sent while the socket was down never arrives: whatever of the call was sounding is cut off.
+  // Calls may end while we're offline. Preserve active WebRTC media until the
+  // refreshed account/room data or the media transport tells us to leave.
   socket.on('disconnect', () => {
-    useStore.setState({ calls: {} });
+    cancelAnnouncement();
+    cancelCatchUp();
+    const { messages } = useStore.getState();
+    for (const [id, list] of Object.entries(messages)) {
+      const latest = list.at(-1);
+      if (latest && !lastBeforeDrop.has(id)) lastBeforeDrop.set(id, latest.id);
+    }
+    useStore.setState({ calls: {}, online: [], syncStatus: 'offline' });
     stopCallSounds();
   });
 
   socket.on('connect_error', (err) => {
+    useStore.setState({ syncStatus: 'offline' });
     if (err.message === 'unauthorized' && Date.now() > ignoreAuthErrorsUntil) onUnauthorized();
   });
   socket.on('session:ended', () => {
@@ -364,8 +440,9 @@ export function disconnectSocket() {
   socket?.disconnect();
   socket = null;
   everConnected = false;
-  if (catchUpTimer) clearTimeout(catchUpTimer);
-  catchUpTimer = null;
+  cancelAnnouncement();
+  cancelCatchUp();
+  lastBeforeDrop.clear();
   for (const id of Object.keys(readTimers)) clearTimeout(readTimers[id]);
   for (const map of [sentRead, queuedRead, lastReadSend, readTimers]) for (const key of Object.keys(map)) delete map[key];
 }
@@ -393,12 +470,52 @@ async function ask<T = unknown>(event: string, data: unknown, failure: string): 
   }
 }
 
-export async function sendMessage(channelId: string, content: string, attachments: string[] = [], replyTo?: string, gifId?: string, stickerId?: string): Promise<boolean> {
-  const isDm = useStore.getState().dms.some((d) => d.id === channelId);
-  const res = isDm
-    ? await ask('dm:send', { dmId: channelId, content, attachments, replyTo, gifId, stickerId }, t('chat.sendFailed'))
-    : await ask('message:send', { channelId, content, attachments, replyTo, gifId, stickerId }, t('chat.sendFailed'));
-  return res !== null;
+/** An unconfirmed write may already be stored. Reuse its key and never auto-retry against an old server. */
+export async function sendMessage(
+  channelId: string, content: string, attachments: string[] = [], replyTo?: string,
+  gifId?: string, stickerId?: string, clientMessageId: string = crypto.randomUUID(),
+  delivery?: (state: 'checking' | 'unknown') => void,
+): Promise<boolean> {
+  const { dms, messageReceipts } = useStore.getState();
+  const dm = dms.some((d) => d.id === channelId);
+  const payload = { ...(dm ? { dmId: channelId } : { channelId }), content, attachments, replyTo, gifId, stickerId, clientMessageId };
+  const epoch = getSessionEpoch();
+  const client = socket;
+  if (!client?.connected) {
+    showError(t('common.noConnection'));
+    return false;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      // A delayed acknowledgement must obey the same socket edits/deletes as a history response.
+      let rejection: string | undefined;
+      const { list: [message] } = await readMessagePage(channelId, async () => {
+        const ack = await client.timeout(10_000).emitWithAck(dm ? 'dm:send' : 'message:send', payload);
+        if (!ack?.ok) rejection = ack?.error ? errorText(ack.code, ack.error, ack.params) : t('chat.sendFailed');
+        return ack?.ok && ack.message ? [ack.message] : [];
+      });
+      if (epoch !== getSessionEpoch()) return false;
+      if (rejection) {
+        showError(rejection);
+        return false;
+      }
+      // On a replay only the ack is sent. An echo already in the store may have fresher edits.
+      if (message && !useStore.getState().messages[channelId]?.some((m) => m.id === message.id)) {
+        mergeMessages(channelId, [message]);
+      }
+      return true;
+    } catch {
+      if (epoch !== getSessionEpoch()) return false;
+      if (!attempt && messageReceipts && client === socket && client.connected) {
+        delivery?.('checking');
+        continue;
+      }
+      delivery?.('unknown');
+      showError(t('common.noReply'));
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function editMessage(id: string, content: string): Promise<boolean> {
@@ -420,12 +537,12 @@ export function toggleReaction(messageId: string, emoji: string) {
 }
 
 export function declineCall(dmId: string) {
-  socket?.emit('call:decline', { dmId });
+  socket?.emit('call:decline', { dmId, callId: useStore.getState().calls[dmId]?.callId });
 }
 
 /** From inside a call: ring everyone in the DM/group who isn't in it. */
 export function ringAgain(dmId: string) {
-  socket?.emit('call:ring', { dmId });
+  if (socket?.connected) socket.emit('call:ring', { dmId });
 }
 
 let lastTypingSent = 0;

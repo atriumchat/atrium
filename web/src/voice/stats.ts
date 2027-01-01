@@ -98,7 +98,7 @@ function incomingLoss(current: Map<string, PacketCounters>, previous: Map<string
 
 const MAX_REPORT_AGE_MS = 10_000;
 
-function outgoingLoss(outbound: Stat[], remote: Stat[]) {
+export function outgoingLoss(outbound: Stat[], remote: Stat[]) {
   const loss: number[] = [];
   const byId = new Map(remote.map((s) => [s.id, s]));
   const byLocal = new Map(remote.map((s) => [s.localId, s]));
@@ -133,8 +133,9 @@ export async function readStats(room: Room, prev: StatsMemory | null): Promise<{
   const stats: CallStats = { path, rtt, quality: 'unknown' };
   if (prev) {
     const seconds = (now - prev.at) / 1000;
-    stats.kbpsIn = Math.round(((memory.bytesIn - prev.bytesIn) * 8) / 1000 / seconds);
-    stats.kbpsOut = Math.round(((memory.bytesOut - prev.bytesOut) * 8) / 1000 / seconds);
+    if (seconds > 0 && memory.bytesIn >= prev.bytesIn) stats.kbpsIn = Math.round(((memory.bytesIn - prev.bytesIn) * 8) / 1000 / seconds);
+    if (seconds > 0 && memory.bytesOut >= prev.bytesOut) stats.kbpsOut = Math.round(((memory.bytesOut - prev.bytesOut) * 8) / 1000 / seconds);
+    // Packet loss derives from packet counts alone, even with coarse/identical timestamps.
     stats.lossIn = incomingLoss(memory.inbound, prev.inbound);
   }
   stats.lossOut = outgoingLoss(outbound, audioStats(pubList, 'remote-inbound-rtp'));
@@ -167,8 +168,8 @@ function publish(stats: CallStats | null) {
 }
 
 function syncPoller() {
-  const { room, voiceStatus } = useStore.getState();
-  const live = room && voiceStatus === 'connected' ? room : null;
+  const { room, voiceStatus, voiceRecovery } = useStore.getState();
+  const live = room && voiceStatus === 'connected' && !voiceRecovery ? room : null;
   // Numbers from a call that's over (or another one) mustn't stay on screen.
   if (current && measured !== live) publish(null);
   const want = live && listeners.size > 0 && !document.hidden ? live : null;
@@ -205,7 +206,7 @@ function syncPoller() {
 
 if (typeof document !== 'undefined') {
   useStore.subscribe((s, prev) => {
-    if (s.room !== prev.room || s.voiceStatus !== prev.voiceStatus) syncPoller();
+    if (s.room !== prev.room || s.voiceStatus !== prev.voiceStatus || s.voiceRecovery !== prev.voiceRecovery) syncPoller();
   });
   document.addEventListener('visibilitychange', syncPoller);
 }

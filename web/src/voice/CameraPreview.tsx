@@ -20,21 +20,34 @@ export function CameraPreview({ onClose }: { onClose: () => void }) {
     let stream: MediaStream | undefined;
     let stopped = false;
     setFailed(false);
-    navigator.mediaDevices
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setFailed(true);
+      return;
+    }
+    const media = navigator.mediaDevices;
+    const refresh = async () => {
+      const list = await listDevices('videoinput', false);
+      if (!stopped) setDevices(list.filter((device) => device.deviceId && device.deviceId !== 'default'));
+    };
+    const fail = () => { if (!stopped) setFailed(true); };
+    media.addEventListener('devicechange', refresh);
+    media
       .getUserMedia({ video: deviceId === 'default' ? true : { deviceId: { exact: deviceId } } })
-      .then(async (opened) => {
+      .then((opened) => {
         if (stopped) return opened.getTracks().forEach((track) => track.stop());
         stream = opened;
         if (video.current) video.current.srcObject = opened;
-        const list = await listDevices('videoinput', false);
-        if (!stopped) setDevices(list.filter((device) => device.deviceId && device.deviceId !== 'default'));
+        opened.getVideoTracks().forEach((track) => track.addEventListener('ended', fail, { once: true }));
       })
-      .catch(() => {
-        if (!stopped) setFailed(true);
-      });
+      .catch(fail)
+      .finally(() => { if (!stopped) void refresh(); });
     return () => {
       stopped = true;
-      stream?.getTracks().forEach((track) => track.stop());
+      media.removeEventListener('devicechange', refresh);
+      stream?.getTracks().forEach((track) => {
+        track.removeEventListener('ended', fail);
+        track.stop();
+      });
     };
   }, [deviceId]);
 
@@ -66,17 +79,20 @@ export function CameraPreview({ onClose }: { onClose: () => void }) {
             <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-[14px] text-muted">{t('voice.err.camera')}</p>
           )}
         </div>
-        {devices.length > 0 && (
+        {(devices.length > 0 || deviceId !== 'default') && (
           <select
             aria-label={t('voice.camera.choose')}
             value={deviceId}
             onChange={(event) => {
-              setDeviceId(event.target.value);
-              void setPreferredDevice('videoinput', event.target.value);
+              const next = event.target.value;
+              void setPreferredDevice('videoinput', next).then((ok) => { if (ok) setDeviceId(next); });
             }}
             className={field}
           >
-            {deviceId === 'default' && <option value="default">{t('voice.devices.system')}</option>}
+            <option value="default">{t('voice.devices.system')}</option>
+            {deviceId !== 'default' && !devices.some((device) => device.deviceId === deviceId) && (
+              <option value={deviceId} disabled>{t('voice.devices.unavailable')}</option>
+            )}
             {devices.map((device) => (
               <option key={device.deviceId} value={device.deviceId}>
                 {device.label || t('settings.device.unnamed')}

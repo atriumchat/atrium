@@ -36,10 +36,11 @@ export default defineConfig({
         // only the app's own code is downloaded again.
         codeSplitting: {
           groups: [
-            { name: 'livekit', test: /node_modules[\\/](livekit-client|@livekit)/ },
+            { name: 'livekit', includeDependenciesRecursively: false, test: /node_modules[\\/](livekit-client|@livekit)/ },
             { name: 'heroui', test: /node_modules[\\/](@heroui|react-aria|@react-aria|@react-stately|@internationalized|tailwind-variants)/ },
             { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
-            { name: 'vendor', test: /node_modules/ },
+            // Leave optional payloads (emoji, media, chat tools) on their own import paths.
+            // A catch-all vendor chunk would eagerly load all of them on the sign-in page.
           ],
         },
       },

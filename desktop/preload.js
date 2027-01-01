@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('atriumDesktop', {
   /** Push-to-talk held anywhere (since 1.3.0): watch a key, hear it go down and up. */
   ptt: {
     watch: (code) => ipcRenderer.send('ptt:watch', code === null ? null : String(code)),
+    onWatch: (callback) => {
+      const listener = (_event, key, active) => callback(key, Boolean(active));
+      ipcRenderer.on('ptt:watch-result', listener);
+      return () => ipcRenderer.removeListener('ptt:watch-result', listener);
+    },
     onChange: (callback) => {
       const listener = (_event, down) => callback(Boolean(down));
       ipcRenderer.on('ptt:state', listener);

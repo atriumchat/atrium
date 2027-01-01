@@ -25,3 +25,20 @@ export function historyPath(id: string, dm: boolean, oldest?: Message): string {
   if (!oldest) return path;
   return `${path}?before=${oldest.createdAt}&beforeId=${encodeURIComponent(oldest.id)}`;
 }
+
+/** The latest page is authoritative after a reconnect. Reuse older pages only with a
+ * shared boundary; preserve deliveries/edits and deletions made during this request. */
+export function reconcileHistory(start: Message[], current: Message[], page: Message[], limit: number, older: boolean) {
+  const original = new Map(start.map(m => [m.id, m]));
+  const now = new Map(current.map(m => [m.id, m]));
+  const ids = new Set(page.map(m => m.id));
+  const boundary = page.at(-1);
+  const keepOlder = !older && page.length === 50 && page.some(m => original.has(m.id));
+  const arrived = current.filter(m => {
+    if (older || original.get(m.id) !== m) return true;
+    return keepOlder && boundary && !ids.has(m.id) &&
+      (m.createdAt < boundary.createdAt || (m.createdAt === boundary.createdAt && m.id < boundary.id));
+  });
+  const snapshot = page.filter(m => !original.has(m.id) || now.has(m.id));
+  return mergeMessages(snapshot, arrived, limit);
+}

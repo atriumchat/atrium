@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Popover } from '@heroui/react';
 import { closeDetail, useStore } from '../store';
-import { useIsMobile } from '../hooks';
+import { useIsMobile, useMediaQuery } from '../hooks';
 import { useT } from '../i18n';
 import { Avatar } from '../ui/Avatar';
 import { MessageSearchButton } from '../chat/MessageSearch';
@@ -9,7 +9,7 @@ import { InboxButton } from '../people/Inbox';
 import { desktop } from '../desktop';
 import { MemberGroups, MembersButton } from './ServerMembers';
 import { RoundButton } from '../ui/ui';
-import { ChevronLeftIcon } from '../ui/icons';
+import { ChevronLeftIcon, DotsIcon } from '../ui/icons';
 
 /** A channel's glyph in the header: a round grey badge on a phone, a quiet glyph before the big name on a computer. */
 export function HeaderIcon({ children, compact = false }: { children: ReactNode; compact?: boolean }) {
@@ -43,35 +43,60 @@ export function ChannelHeader(props: {
 }) {
   const { leading, title, subtitle, compactTitle = false, showOnline = true, actions, menu } = props;
   const isMobile = useIsMobile();
+  const { t } = useT();
+  const compactActions = useMediaQuery('(max-width: 63.99rem)');
   return (
     <header
       className="@container/chat-header mx-2 mt-2 flex h-(--app-panel-header-height) shrink-0 items-center gap-2 rounded-control bg-default px-2 md:mx-0 md:mt-0 md:h-(--app-header-height) md:gap-3 md:rounded-none md:bg-transparent md:px-(--app-pane-inset)"
     >
       <BackButton />
-      {leading}
-      <div className={`min-w-0 flex-1 ${compactTitle ? 'flex items-center gap-2.5' : ''}`}>
-        <h1 className={compactTitle
+      {!isMobile && leading}
+      <div className={`min-w-0 flex-1 ${compactTitle ? 'md:flex md:items-center md:gap-2.5' : ''}`}>
+        <h1 title={title} className={compactTitle
           ? 'truncate text-[16px] font-medium leading-5 md:text-xl md:leading-6'
           : 'truncate text-[16px] font-medium leading-5 md:text-[26px] md:font-light md:leading-8 md:tracking-[-0.8px] lg:text-[30px] lg:leading-9'}>
           {title}
         </h1>
         {subtitle && (
-          <div className={compactTitle ? 'shrink-0 text-xs leading-4 text-muted' : 'truncate text-[12px] leading-4 text-muted md:text-[14px]'}>
+          <div className={compactTitle ? 'truncate text-xs leading-4 text-muted md:shrink-0' : 'truncate text-[12px] leading-4 text-muted md:text-[14px]'}>
             {subtitle}
           </div>
         )}
       </div>
-      {showOnline && isMobile && <OnlinePeople />}
       <div className="flex shrink-0 items-center gap-0.5">
-        {actions}
-        {showOnline && !isMobile && <MembersButton />}
-        {menu}
-        {!desktop && (!compactTitle || isMobile) && (
-          <div className="flex items-center gap-0.5 md:ml-1 md:border-l md:border-separator md:pl-1">
-            <InboxButton inHeader />
-          </div>
+        {compactActions ? (
+          <>
+            {!showOnline && actions}
+            {showOnline && !isMobile && <MembersButton />}
+            <MessageSearchButton shortLabel />
+            {(menu || !desktop || showOnline) && <Popover>
+              <Popover.Trigger className="header-action" aria-label={t('chat.more')}>
+                <DotsIcon />
+              </Popover.Trigger>
+              <Popover.Content placement="bottom end" className="max-w-[95vw]">
+                <Popover.Dialog aria-label={t('chat.actions')} className="flex flex-wrap items-center gap-1 p-2">
+                  {showOnline && isMobile && <OnlinePeople />}
+                  {isMobile && !showOnline && !compactTitle && leading}
+                  {showOnline && actions}
+                  {!desktop && <InboxButton inHeader />}
+                  {menu}
+                </Popover.Dialog>
+              </Popover.Content>
+            </Popover>}
+          </>
+        ) : (
+          <>
+            {actions}
+            {showOnline && <MembersButton />}
+            {menu}
+            {!desktop && !compactTitle && (
+              <div className="ml-1 flex items-center gap-0.5 border-l border-separator pl-1">
+                <InboxButton inHeader />
+              </div>
+            )}
+            <MessageSearchButton className="ml-1" shortLabel={compactTitle} />
+          </>
         )}
-        <MessageSearchButton className="md:ml-1" shortLabel={compactTitle} />
       </div>
     </header>
   );

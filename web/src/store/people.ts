@@ -13,6 +13,7 @@ export type PeopleSlice = {
   /** Bumped when someone signs up with your invite link, so an open invite window refreshes. */
   inviteVersion: number;
   online: string[];
+  syncStatus: 'online' | 'offline' | 'syncing' | 'failed';
 };
 
 export function peopleSlice(): PeopleSlice {
@@ -23,6 +24,7 @@ export function peopleSlice(): PeopleSlice {
     blocked: [],
     inviteVersion: 0,
     online: [],
+    syncStatus: 'online',
   };
 }
 
@@ -53,24 +55,25 @@ export function addDm(dm: Dm) {
   set((s) => ({ dms: [dm, ...s.dms.filter((d) => d.id !== dm.id)].sort((a, b) => b.lastMessageAt - a.lastMessageAt) }));
 }
 
-export async function refreshFriends() {
+export async function refreshFriends(strict = false) {
   const epoch = getSessionEpoch();
   try {
     const friends = await api.friends();
     if (epoch === getSessionEpoch()) set({ friends });
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // Keep the old list; the next change event retries.
   }
 }
 
-export async function refreshDms(): Promise<void> {
+export async function refreshDms(strict = false): Promise<void> {
   const epoch = getSessionEpoch();
   const request = ++dmRefreshRequest;
   const revision = dmRevision;
   try {
     const dms = await api.dms();
     if (epoch !== getSessionEpoch() || request !== dmRefreshRequest) return;
-    if (revision !== dmRevision) return refreshDms();
+    if (revision !== dmRevision) return refreshDms(strict);
     const ids = new Set(dms.map((d) => d.id));
     set((s) => ({
       dms,
@@ -78,7 +81,8 @@ export async function refreshDms(): Promise<void> {
       calls: Object.fromEntries(Object.entries(s.calls).filter(([id]) => ids.has(id))),
       ...(!isHomePage(s.homeView) && !ids.has(s.homeView) ? { homeView: 'friends', mobileDetail: s.mode === 'home' ? false : s.mobileDetail } : {}),
     }));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // Keep the old list; the next message retries.
   }
 }

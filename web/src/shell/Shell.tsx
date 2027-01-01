@@ -22,7 +22,7 @@ import { CallRinger, IncomingCall } from '../voice/CallPanel';
 import { GroupPicker } from '../people/GroupPicker';
 import { AtriumMark } from '../ui/Logo';
 import { TitleBar } from './TitleBar';
-import { UpdateBanner } from './UpdateBanner';
+import { SyncBanner, UpdateBanner } from './UpdateBanner';
 import { InviteBanner, prefetchInvite } from '../people/Invites';
 import { ArtPlayground, Playground } from './Playground';
 import { QuickSwitch, QuickSwitchButton } from './QuickSwitch';
@@ -44,7 +44,8 @@ export function Shell() {
       if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey || event.metaKey === event.ctrlKey) return;
       if (event.key.toLowerCase() !== 'k' && event.code !== 'KeyK') return;
       // Settings, message search and other modal dialogs keep their own focus.
-      if (document.querySelector('[aria-modal="true"], [data-slot="modal-dialog"], [data-slot="drawer-dialog"], [data-slot="alert-dialog-dialog"]')) return;
+      const dialogs = document.querySelectorAll('[aria-modal="true"], [data-slot="modal-dialog"], [data-slot="drawer-dialog"], [data-slot="alert-dialog-dialog"]');
+      if ([...dialogs].some((node) => !node.closest('[inert]'))) return;
       event.preventDefault();
       setSwitchOpen(true);
     }
@@ -59,18 +60,11 @@ export function Shell() {
   // First run on this device: check that calls get through, and switch the bypass on if only it works.
   useEffect(() => {
     const timer = setTimeout(() => void firstRunNetCheck(), 1500);
-    // Newest chats, the channels and your invite, fetched in the background so opening them is instant;
-    // everyone's photo decoded ahead so avatars don't flash in.
+    // The visible avatars already load themselves. Keep speculative reads off the call's critical path.
     const warm = setTimeout(() => {
+      if (document.hidden || useStore.getState().voiceStatus !== 'idle') return;
       void warmUpHistory();
       prefetchInvite();
-      for (const u of Object.values(useStore.getState().users)) {
-        if (u.avatarUrl) {
-          const img = new Image();
-          img.src = u.avatarUrl;
-          img.decode().catch(() => undefined);
-        }
-      }
     }, 1200);
     return () => {
       clearTimeout(timer);
@@ -133,6 +127,7 @@ function DesktopShell({ onQuickSwitch }: { onQuickSwitch: () => void }) {
         <div className={mode === 'server' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           <Sidebar />
         </div>
+        <SyncBanner />
         <UpdateBanner />
         {/* On the home screen (people, not channels): as wide as your card underneath. */}
         {mode === 'home' && (

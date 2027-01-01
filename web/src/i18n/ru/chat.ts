@@ -175,6 +175,8 @@ export const chat = {
   'chat.replyTo': 'Ответ',
   'chat.send': 'Отправить',
   'chat.sendFailed': 'Не удалось отправить сообщение',
+  'chat.deliveryChecking': 'Уточняем доставку…',
+  'chat.deliveryUnknown': 'Доставка не подтверждена',
   'chat.unsent': 'Не отправлено',
   'chat.unsentRetry': 'Повторить',
   'chat.unsentDismiss': 'Убрать',

@@ -1,8 +1,10 @@
 """The live side: Socket.IO events, who is online, voice rooms and calls, LiveKit tokens."""
 
 import asyncio
+import hashlib
 import json
 import re
+import sqlite3
 import time
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
@@ -96,7 +98,8 @@ sio = socketio.AsyncServer(async_mode="asgi")  # default CORS policy: same origi
 online: dict[str, str] = {}  # sid -> user id
 # sid -> {channelId, userId, muted, deafened, video, screen, kind}; kind "channel" = voice room, "dm" = call in a DM/group
 voice: dict[str, dict] = {}
-# DM/group id -> {"startedAt": ms, "ringing": set of user ids being called, "timer": task that stops the ringing}
+# DM/group id -> call identity, invitations and timers. A transport outage is not a fresh invitation.
+CALL_RESUME_SECONDS = 30
 calls: dict[str, dict] = {}
 
 
@@ -117,9 +120,9 @@ async def send_voice_state() -> None:
     if not any(e["channelId"] in private for e in entries):
         await sio.emit("voice:state", entries)
         return
-    for user_id in set(online.values()):
-        hidden = hidden_channels(user_id)
-        await sio.emit("voice:state", [e for e in entries if e["channelId"] not in hidden], to=user_room(user_id))
+    active = {e["channelId"] for e in entries} & private
+    for visible, recipients in visibility_groups(active).items():
+        await sio.emit("voice:state", [e for e in entries if e["channelId"] not in active or e["channelId"] in visible], to=recipients)
 
 
 def user_room(user_id: str) -> str:
@@ -135,26 +138,54 @@ def call_payload(dm_id: str) -> dict:
     return {
         "dmId": dm_id,
         "participants": list(participants.values()),
-        "ringing": sorted(call["ringing"]) if call else [],
-        "startedAt": call["startedAt"] if call else None,
+        "ringing": sorted(call["ringing"]) if call and participants else [],
+        "startedAt": call["startedAt"] if call and participants else None,
+        "callId": call["callId"] if call and participants else None,
     }
 
 
-async def sync_call(dm_id: str) -> None:
-    """Start, update or end the call in a DM after someone joined or left, and tell its members."""
+def forget_call(dm_id: str) -> None:
+    call = calls.pop(dm_id, None)
+    if call:
+        for task in (call["timer"], call["grace"]):
+            if task:
+                task.cancel()
+
+
+async def sync_call(dm_id: str, *, interrupted: bool = False, resume: bool | None = None) -> None:
+    """Keep a short, invisible grace period only on transport loss or a route switch.
+    An explicit new call from an updated client (resume=False) always starts fresh.
+    """
     present = {e["userId"] for e in voice.values() if e["channelId"] == dm_id}
     call = calls.get(dm_id)
     if not present:
-        if call:
-            if call["timer"]:
-                call["timer"].cancel()
-            del calls[dm_id]
-    elif not call:
-        # The first one in starts the call and rings everyone else.
-        calls[dm_id] = {"startedAt": now_ms(), "ringing": set(dm_member_ids(dm_id)) - present, "timer": None}
-        restart_ring_timer(dm_id)
+        if call and interrupted:
+            if not call["grace"]:
+                async def expire():
+                    await asyncio.sleep(CALL_RESUME_SECONDS)
+                    if calls.get(dm_id) is call and call["grace"] is asyncio.current_task():
+                        call["grace"] = None
+                        forget_call(dm_id)
+
+                call["grace"] = asyncio.create_task(expire())
+        else:
+            forget_call(dm_id)
     else:
-        call["ringing"] -= present
+        if call and call["grace"]:
+            if resume is False:
+                forget_call(dm_id)
+                call = None
+            else:
+                call["grace"].cancel()
+                call["grace"] = None
+        if not call:
+            # Even after an API restart there is no reason to ring on a client re-announcement.
+            ringing = set() if resume else set(dm_member_ids(dm_id)) - present
+            calls[dm_id] = {"callId": uuid.uuid4().hex, "startedAt": now_ms(), "ringing": ringing, "timer": None, "grace": None}
+            if ringing:
+                restart_ring_timer(dm_id)
+        else:
+            call["ringing"] -= present
     await sio.emit("call:state", call_payload(dm_id), to=dm_rooms(dm_id))
 
 
@@ -180,9 +211,9 @@ async def sound_ended(entry: dict) -> None:
         await sio.emit("sound:stopped", {"userId": entry["userId"], "channelId": entry["channelId"]}, to=to)
 
 
-async def voice_changed(entry: dict) -> None:
+async def voice_changed(entry: dict, *, interrupted: bool = False, resume: bool | None = None) -> None:
     if entry["kind"] == "dm":
-        await sync_call(entry["channelId"])
+        await sync_call(entry["channelId"], interrupted=interrupted, resume=resume)
     else:
         # Who was in a voice room today, and whether 3+ were in it together (early access counts only this).
         note_room(entry["channelId"])
@@ -213,81 +244,115 @@ async def disconnect(sid, reason=None):
     await sio.emit("presence", presence_payload())
     if entry:
         await sound_ended(entry)
-        await voice_changed(entry)
+        await voice_changed(entry, interrupted=True)
+
+
+# Bound even duplicate lookups, without exhausting the separate quota for actual messages.
+SEND_ATTEMPTS_BY_USER = RateLimit(60, 10)
+
+
+def message_digest(data: dict) -> bytes:
+    # Compare the original request, not the current text, which may have been edited or deleted.
+    payload = [str(data.get("content", "")).strip(), data.get("attachments") or [], data.get("replyTo") or None,
+               data.get("gifId"), data.get("stickerId")]
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).digest()
+
+
+def check_send_access(user: dict, conversation: str, dm: bool) -> None:
+    """Recheck current permissions after waiting for the writer, even on a retry."""
+    user_id = user["id"]
+    account = query("SELECT token_version FROM users WHERE id = ? AND removed = 0", (user_id,))
+    if not account or account[0]["token_version"] != user.get("_authVersion", account[0]["token_version"]):
+        raise Rejected("sessionExpired", "Нужно войти заново")
+    if dm:
+        target = dm_for(user_id, conversation)
+        if not target:
+            raise Rejected("noDm", "Нет такой переписки")
+        if target["kind"] == "dm" and any(blocked_between(user_id, m) for m in dm_member_ids(conversation) if m != user_id):
+            raise Rejected("dmBlocked", "Написать нельзя: один из вас заблокировал другого")
+    elif not query("SELECT 1 FROM channels WHERE id = ? AND deleted_at IS NULL", (conversation,)) or not can_see_channel(user_id, conversation):
+        raise Rejected("noChannel", "Нет такого канала")
+
+
+def store_message(user: dict, conversation: str, data: dict, *, dm: bool) -> tuple[dict | None, bool]:
+    """Return (current message, newly inserted). A repeated send can acknowledge a since-deleted message."""
+    table, column, scope = ("dm_messages", "dm_id", f"dm:{conversation}") if dm else ("messages", "channel_id", f"channel:{conversation}")
+    user_id = user["id"]
+    key = data.get("clientMessageId")
+    if key is not None and (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key)):
+        raise Rejected("badMessage", "Неверный идентификатор сообщения")
+    with connect_db() as conn:
+        # Serialise this small read-modify-write across SQLite connections, before checking unclaimed uploads.
+        conn.execute("BEGIN IMMEDIATE")
+        check_send_access(user, conversation, dm)
+        if key is not None:
+            digest = message_digest(data)
+            previous = conn.execute(
+                "SELECT message_id, payload_digest FROM message_receipts WHERE user_id = ? AND scope = ? AND client_id = ?",
+                (user_id, scope, key),
+            ).fetchone()
+            if previous:
+                if digest != previous["payload_digest"]:
+                    raise Rejected("messageKeyConflict", "Данные повторной отправки отличаются от исходного сообщения")
+                rows = query(f"SELECT * FROM {table} WHERE id = ? AND {column} = ? AND user_id = ?", (previous["message_id"], conversation, user_id))
+                return (messages_out(rows, table)[0] if rows else None), False
+        if MESSAGES_BY_USER.wait(user_id):
+            raise Rejected("tooFast", "Слишком часто, пауза пару секунд")
+        content, attachments, upload_ids = message_body(user_id, data)
+        reply_to = reply_target(table, column, conversation, data)
+        row = {
+            "id": uuid.uuid4().hex,
+            column: conversation,
+            "user_id": user_id,
+            "content": content,
+            "attachments": attachments,
+            "created_at": now_ms(),
+            "reply_to": reply_to,
+        }
+        conn.execute(
+            f"INSERT INTO {table} (id, {column}, user_id, content, attachments, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (row["id"], conversation, user_id, content, attachments, row["created_at"], reply_to),
+        )
+        claim_uploads(conn, user_id, upload_ids, scope)
+        if key is not None:
+            conn.execute(
+                "INSERT INTO message_receipts (user_id, scope, client_id, payload_digest, message_id) VALUES (?, ?, ?, ?, ?)",
+                (user_id, scope, key, digest, row["id"]),
+            )
+    return messages_out([row], table)[0], True
+
+
+async def deliver_message(user: dict, conversation: str, data: dict, *, dm: bool) -> dict:
+    if SEND_ATTEMPTS_BY_USER.wait(user["id"]):
+        return socket_error("tooFast", "Слишком часто, пауза пару секунд")
+    try:
+        # SQLite's busy wait must not stall signalling and socket heartbeats.
+        message, created = await run_in_threadpool(store_message, user, conversation, data, dm=dm)
+    except Rejected as e:
+        return socket_rejected(e)
+    except sqlite3.OperationalError as error:
+        if getattr(error, "sqlite_errorcode", 0) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        return socket_error("tooFast", "Сервер занят, попробуйте ещё раз")
+    if created:
+        if dm:
+            await sio.emit("message:new", message, to=dm_rooms(conversation))
+        else:
+            await emit_channel("message:new", message, conversation)
+    return {"ok": True, "message": message}
 
 
 @sio.on("message:send")
 async def message_send(sid, data):
     user = (await sio.get_session(sid))["user"]
     channel_id = str(event_data(data).get("channelId", ""))
-    try:
-        content, attachments, upload_ids = message_body(user["id"], event_data(data))
-    except Rejected as e:
-        return socket_rejected(e)
-    if MESSAGES_BY_USER.wait(user["id"]):
-        return socket_error("tooFast", "Слишком часто, пауза пару секунд")
-    # Text channels, and voice rooms' own chat (the messages beside the call).
-    if not query("SELECT 1 FROM channels WHERE id = ? AND deleted_at IS NULL", (channel_id,)) or not can_see_channel(user["id"], channel_id):
-        return {"ok": False, "error": "Нет такого канала"}
-    try:
-        reply_to = reply_target("messages", "channel_id", channel_id, data)
-    except Rejected as e:
-        return socket_rejected(e)
-    row = {
-        "id": uuid.uuid4().hex,
-        "channel_id": channel_id,
-        "user_id": user["id"],
-        "content": content,
-        "attachments": attachments,
-        "created_at": now_ms(),
-        "reply_to": reply_to,
-    }
-    execute(
-        "INSERT INTO messages (id, channel_id, user_id, content, attachments, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (row["id"], row["channel_id"], row["user_id"], row["content"], row["attachments"], row["created_at"], row["reply_to"]),
-    )
-    claim_uploads(upload_ids, f"channel:{channel_id}")
-    message = message_out(row)
-    await emit_channel("message:new", message, channel_id)
-    return {"ok": True, "message": message}
+    return await deliver_message(user, channel_id, event_data(data), dm=False)
 
 
 @sio.on("dm:send")
 async def dm_send(sid, data):
     user = (await sio.get_session(sid))["user"]
-    dm = dm_for(user["id"], str(event_data(data).get("dmId", "")))
-    if not dm:
-        return {"ok": False, "error": "Нет такой переписки"}
-    if dm["kind"] == "dm" and any(blocked_between(user["id"], m) for m in dm_member_ids(dm["id"]) if m != user["id"]):
-        return socket_error("dmBlocked", "Написать нельзя: один из вас заблокировал другого")
-    if MESSAGES_BY_USER.wait(user["id"]):
-        return socket_error("tooFast", "Слишком часто, пауза пару секунд")
-    try:
-        content, attachments, upload_ids = message_body(user["id"], event_data(data))
-    except Rejected as e:
-        return socket_rejected(e)
-    try:
-        reply_to = reply_target("dm_messages", "dm_id", dm["id"], data)
-    except Rejected as e:
-        return socket_rejected(e)
-    row = {
-        "id": uuid.uuid4().hex,
-        "dm_id": dm["id"],
-        "user_id": user["id"],
-        "content": content,
-        "attachments": attachments,
-        "created_at": now_ms(),
-        "reply_to": reply_to,
-    }
-    execute(
-        "INSERT INTO dm_messages (id, dm_id, user_id, content, attachments, created_at, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (row["id"], row["dm_id"], row["user_id"], row["content"], row["attachments"], row["created_at"], row["reply_to"]),
-    )
-    claim_uploads(upload_ids, f"dm:{dm['id']}")
-    message = dm_message_out(row)
-    # Private: only the members' tabs get it.
-    await sio.emit("message:new", message, to=dm_rooms(dm["id"]))
-    return {"ok": True, "message": message}
+    return await deliver_message(user, str(event_data(data).get("dmId", "")), event_data(data), dm=True)
 
 
 @sio.on("typing")
@@ -351,6 +416,7 @@ async def message_delete(sid, data):
 REACTIONS_BY_USER = RateLimit(40, 10)
 # These go out to every open tab: a stuck or hostile client mustn't turn them into a flood.
 TYPING_BY_USER = RateLimit(10, 10)
+VOICE_JOINS_BY_USER = RateLimit(30, 10)
 VOICE_EVENTS_BY_USER = RateLimit(30, 10)
 RINGS_BY_USER = RateLimit(5, 60)
 READS_BY_USER = RateLimit(30, 10)
@@ -442,40 +508,52 @@ def authorize_rtc(request: Request):
 @sio.on("voice:join")
 async def voice_join(sid, data):
     user = (await sio.get_session(sid))["user"]
-    if VOICE_EVENTS_BY_USER.wait(user["id"]):
-        return
-    target = str(event_data(data).get("channelId", ""))
+    if wait := VOICE_JOINS_BY_USER.wait(user["id"]):
+        return {**socket_error("tooFast", "Слишком часто, пауза пару секунд"), "retryAfter": wait}
+    data = event_data(data)
+    target = str(data.get("channelId", ""))
     kind = voice_target(user["id"], target)
     if not kind:
-        return
+        return socket_error("noCall", "Нет такого звонка")
     previous = voice.get(sid)
-    voice[sid] = {
+    entry = {
         "channelId": target,
         "userId": user["id"],
-        "muted": bool(event_data(data).get("muted", False)),
-        "deafened": bool(event_data(data).get("deafened", False)),
-        "video": False,
-        "screen": False,
+        "muted": bool(data.get("muted", False)),
+        "deafened": bool(data.get("deafened", False)),
+        "video": bool(data.get("video", False)),
+        "screen": bool(data.get("screen", False)),
         "kind": kind,
     }
+    if previous == entry:
+        return {"ok": True}
+    voice[sid] = entry
     if previous and previous["channelId"] != target:
         await sound_ended(previous)
         await voice_changed(previous)
-    await end_other_devices(sid)
-    await voice_changed(voice[sid])
+    if voice.get(sid) is entry:
+        await end_other_devices(sid)
+    if voice.get(sid) is entry:
+        await voice_changed(entry, resume=data.get("resume"))
+    return {"ok": True} if voice.get(sid) is entry else socket_error("superseded", "Вызов уже завершён")
 
 
 async def end_other_devices(sid: str) -> None:
     """One voice connection per person: joining from another tab or device ends the one before. Otherwise it
     stays in the room's list with its own mute state until its socket drops (a sleeping phone, a forgotten tab)."""
     entry = voice[sid]
-    for other in [s for s, e in voice.items() if e["userId"] == entry["userId"] and s != sid]:
-        old = voice.pop(other)
+    for other, old in list(voice.items()):
+        if voice.get(sid) is not entry:
+            return
+        if other == sid or old["userId"] != entry["userId"] or voice.get(other) is not old:
+            continue
+        del voice[other]
         await sio.emit("voice:moved", to=other)
         await sound_ended(old)
         if old["channelId"] != entry["channelId"]:
             # In the same room LiveKit drops the old connection itself (one per identity); elsewhere it's up to us.
-            await run_in_threadpool(livekit_remove, livekit_room(old["kind"], old["channelId"]), entry["userId"])
+            if not any(e["userId"] == old["userId"] and e["channelId"] == old["channelId"] for e in voice.values()):
+                await run_in_threadpool(livekit_remove, livekit_room(old["kind"], old["channelId"]), entry["userId"])
             await voice_changed(old)
 
 
@@ -484,7 +562,7 @@ async def voice_leave(sid, data=None):
     entry = voice.pop(sid, None)
     if entry:
         await sound_ended(entry)
-        await voice_changed(entry)
+        await voice_changed(entry, interrupted=event_data(data).get("resume") is True)
 
 
 # Broadcasts held back by the rate limit, one per person, so a change is late at worst, never lost.
@@ -512,7 +590,10 @@ async def voice_update(sid, data):
         async def later():
             await asyncio.sleep(wait)
             del voice_pending[entry["userId"]]
-            await voice_changed(entry)
+            # A user may have changed sockets or left since the update was coalesced.
+            latest = next((e for e in voice.values() if e["userId"] == entry["userId"]), None)
+            if latest:
+                await voice_changed(latest)
 
         voice_pending[entry["userId"]] = asyncio.create_task(later())
 
@@ -520,10 +601,11 @@ async def voice_update(sid, data):
 @sio.on("call:decline")
 async def call_decline(sid, data):
     user = (await sio.get_session(sid))["user"]
-    call = calls.get(str(event_data(data).get("dmId", "")))
-    if call and user["id"] in call["ringing"]:
+    dm_id = str(event_data(data).get("dmId", ""))
+    call = calls.get(dm_id)
+    if call and event_data(data).get("callId", call["callId"]) == call["callId"] and user["id"] in call["ringing"]:
         call["ringing"].discard(user["id"])
-        await sio.emit("call:state", call_payload(event_data(data)["dmId"]), to=dm_rooms(event_data(data)["dmId"]))
+        await sio.emit("call:state", call_payload(dm_id), to=dm_rooms(dm_id))
 
 
 @sio.on("call:ring")
@@ -655,6 +737,15 @@ class CallQualityIn(BaseModel):
     noiseEngine: str = ""
     noiseReason: str = ""
     noiseAtt: float | None = None
+    # Recovery counters are cumulative over this call, independent of RTP packet statistics.
+    attemptId: str = ""
+    firstSubscriptionMs: float | None = None
+    recoveries: int = 0
+    recoveryMs: float | None = None
+    tokenMs: float | None = None
+    joinMs: float | None = None
+    concealed: float | None = None
+    bufferMs: float | None = None
 
 
 def _num(value: float | None, top: float, unit: str) -> str:
@@ -672,7 +763,8 @@ def call_quality(body: CallQualityIn, user: dict = Depends(current_user)):
         raise ApiError(404, "noCall", "Нет такого звонка")
     # The transport is free text from the browser: only a short word like "relay/turn-tls" gets into the log.
     transport = body.transport if re.fullmatch(r"[a-z0-9/-]{1,24}", body.transport) else "?"
-    when = "leave" if body.when == "leave" else "tick"
+    attempt = body.attemptId if re.fullmatch(r"[a-f0-9]{8}", body.attemptId) else "-"
+    when = body.when if body.when in {"leave", "failed", "recovered", "drop"} else "tick"
     noise = body.noise if re.fullmatch(r"[a-z]{1,16}", body.noise) else "?"
     engine = body.noiseEngine if re.fullmatch(r"[a-z]{1,16}", body.noiseEngine) else "-"
     reason = body.noiseReason if re.fullmatch(r"[a-z]{1,16}", body.noiseReason) else "-"
@@ -682,6 +774,10 @@ def call_quality(body: CallQualityIn, user: dict = Depends(current_user)):
         f" jitter_in={_num(body.jitter, 10000, 'ms')} jitter_in_worst={_num(body.jitterWorst, 10000, 'ms')}"
         f" rtt={_num(body.rtt, 60000, 'ms')} loss_out={_num(body.lossOut, 100, '%')}"
         f" screen_audio={'yes' if body.screenAudio else 'no'} glitch={_num(body.glitch, 60000, 'ms')}"
+        f" attempt={attempt} first_subscription={_num(body.firstSubscriptionMs, 86400000, 'ms')}"
+        f" recoveries={min(max(body.recoveries, 0), 9999)} recovery={_num(body.recoveryMs, 86400000, 'ms')}"
+        f" token={_num(body.tokenMs, 120000, 'ms')} join={_num(body.joinMs, 120000, 'ms')}"
+        f" concealed={_num(body.concealed, 100, '%')} buffer={_num(body.bufferMs, 60000, 'ms')}"
         f" noise={noise}/{engine}/{reason}/{_num(body.noiseAtt, 120, 'dB')}",
         flush=True,
     )
@@ -695,13 +791,12 @@ from .channels import (
     emit_to_readers,
     find_message,
     message_body,
-    message_out,
     messages_out,
     reactions_for,
     reply_target,
     save_read,
 )
-from .dms import dm_for, dm_member_ids, dm_message_out, dm_rooms
+from .dms import dm_for, dm_member_ids, dm_rooms
 from .uploads import claim_uploads, remove_upload_files
 from .telemetry import note_room
-from .roles import can, can_see_channel, emit_channel, hidden_channels
+from .roles import can, can_see_channel, emit_channel, hidden_channels, visibility_groups

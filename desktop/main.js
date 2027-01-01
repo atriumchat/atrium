@@ -174,6 +174,8 @@ function createWindow(bounds = null) {
   win.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
+    ptt.release();
+    win?.webContents.send('ptt:state', false);
     win?.hide();
   });
 
@@ -855,18 +857,48 @@ function listenToPage() {
   // Stopping (null) is never held back.
   let pttChangedAt = 0;
   let pttPending = null;
+  let pttHealth = null;
+  const stopPtt = () => {
+    clearTimeout(pttPending);
+    clearInterval(pttHealth);
+    pttPending = pttHealth = null;
+    ptt.watch(null);
+  };
+  const releasePtt = () => {
+    ptt.release();
+    // The renderer may have seen a focused key even when the global hook was unavailable.
+    if (win && !win.isDestroyed()) win.webContents.send('ptt:state', false);
+  };
+  app.on('web-contents-created', (_event, contents) => {
+    contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument && win && !win.isDestroyed() && win.webContents === contents) stopPtt();
+    });
+    contents.on('render-process-gone', () => {
+      if (win && !win.isDestroyed() && win.webContents === contents) stopPtt();
+    });
+  });
+  powerMonitor.on('suspend', releasePtt);
+  powerMonitor.on('lock-screen', releasePtt);
   ipcMain.on('ptt:watch', (event, code) => {
     if (!trusted(event)) return;
     const key = typeof code === 'string' && code && code.length <= 32 ? code : null;
-    clearTimeout(pttPending);
-    pttPending = null;
-    if (!key) return ptt.watch(null);
+    stopPtt();
+    if (!key) return;
     // Too soon after the last key: the newest request waits out the second rather than being lost (leaving
     // and rejoining a call quickly must still end up watching the key).
     const apply = () => {
       pttPending = null;
       pttChangedAt = Date.now();
-      ptt.watch(key);
+      if (event.sender.isDestroyed() || !trusted(event)) return;
+      const active = ptt.watch(key);
+      event.sender.send('ptt:watch-result', key, active);
+      if (active) {
+        pttHealth = setInterval(() => {
+          if (!event.sender.isDestroyed() && trusted(event) && ptt.active()) return;
+          stopPtt();
+          if (!event.sender.isDestroyed()) event.sender.send('ptt:watch-result', key, false);
+        }, 1000);
+      }
     };
     const wait = pttChangedAt + 1000 - Date.now();
     if (wait <= 0) apply();

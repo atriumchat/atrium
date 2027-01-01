@@ -1,29 +1,27 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Button, Spinner, Toast } from '@heroui/react';
 import { api, ApiError, getToken, setToken } from './api';
 import { initStore } from './store';
-import { connectSocket } from './socket';
 import { clearInviteFromUrl } from './people/invite';
 import { FlowProvider } from '@atrium/ui-web';
 import { Login } from './account/Login';
-import { DEMO_KEY, DEMO_RESET_TOKEN, demo, demoPlatform } from './account/demo';
-import { MessageRoute } from './chat/MessageTools';
-import { Shell } from './shell/Shell';
-import { MetroShell } from './metro/MetroShell';
+import { DEMO, DEMO_KEY, DEMO_RESET_TOKEN, demo, demoPlatform } from './account/demo';
 import { TruncationHint } from './ui/TruncationHint';
-import { DEMO, SetupWizard } from './account/SetupWizard';
 import { RecoveryKeyScreen, loadNewKey, storeNewKey, type NewKey } from './account/RecoveryKey';
 import { ResetPassword } from './account/ResetPassword';
 import { clearResetFromUrl, resetFromUrl } from './account/resetLink';
 import { WhereToUse, whereToUseNeeded } from './account/WhereToUse';
 import type { Session } from './types';
-import { endSession } from './account/session';
 import { useT } from './i18n';
+
+const MetroShell = lazy(() => import('./metro/MetroShell').then(({ MetroShell }) => ({ default: MetroShell })));
 
 type Phase = 'checking' | 'loading' | 'login' | 'setup' | 'reset' | 'key' | 'where' | 'ready' | 'offline';
 
 export function App() {
   const { t } = useT();
+  const [workspace, setWorkspace] = useState<typeof import('./shell/Workspace')>();
+  const [wizard, setWizard] = useState<typeof import('./account/SetupWizard')>();
   // Opened from an admin's reset link; or reloaded on the recovery key's screen, where the key waits (see RecoveryKey).
   const [resetToken] = useState(resetFromUrl);
   const [newKey, setNewKey] = useState<NewKey | null>(() => (getToken() ? loadNewKey() : null));
@@ -31,10 +29,21 @@ export function App() {
     DEMO ? 'setup' : resetToken ? 'reset' : newKey ? 'key' : getToken() ? 'loading' : 'checking',
   );
 
+  // An installer or a signed-out visitor need not download the media stack just to see the first screen.
+  useEffect(() => {
+    if (phase !== 'setup') return;
+    let active = true;
+    void import('./account/SetupWizard').then(
+      (module) => { if (active) setWizard(module); },
+      () => { if (active) setPhase('offline'); },
+    );
+    return () => { active = false; };
+  }, [phase]);
+
   // Signed out: the server says what comes next. No accounts yet is a fresh install, so the setup wizard; a public
   // demo (guest mode) lets you straight in as a guest; anywhere else, sign-in.
   useEffect(() => {
-    if (getToken() || resetToken || demo) return;
+    if (getToken() || resetToken || demo || DEMO) return;
     let active = true;
     api.setupStatus().then(
       async (s) => {
@@ -82,21 +91,23 @@ export function App() {
     let active = true;
     async function start() {
       try {
-        const data = await api.bootstrap();
+        const [data, client] = await Promise.all([api.bootstrap(), import('./shell/Workspace')]);
         if (!active) return;
         initStore(data);
         // Already a member: an invite link opened again has nothing left to do.
         clearInviteFromUrl();
-        connectSocket(getToken()!, () => {
+        client.connectSocket(getToken()!, () => {
           storeNewKey(null);
-          endSession();
+          client.endSession();
         });
+        setWorkspace(client);
         setPhase('ready');
       } catch (e) {
         if (!active) return;
         if (e instanceof ApiError && e.status === 401) {
           storeNewKey(null);
-          endSession();
+          setToken(null);
+          window.location.reload();
         } else {
           setPhase('offline');
         }
@@ -120,12 +131,12 @@ export function App() {
         ) : demo === 'reset' ? (
           <ResetPassword token={DEMO_RESET_TOKEN} onDone={() => undefined} onCancel={() => undefined} />
         ) : demo === 'metro' ? (
-          <MetroShell />
+          <Suspense fallback={<Spinner />}><MetroShell /></Suspense>
         ) : (
           <WhereToUse platform={demoPlatform} onDone={() => undefined} />
         )
-      ) : phase === 'setup' ? (
-        <SetupWizard onDone={() => setPhase('loading')} />
+      ) : phase === 'setup' && wizard ? (
+        <wizard.SetupWizard onDone={() => setPhase('loading')} />
       ) : phase === 'reset' && resetToken ? (
         <ResetPassword
           token={resetToken}
@@ -141,10 +152,10 @@ export function App() {
         <WhereToUse onDone={() => setPhase('loading')} />
       ) : phase === 'login' ? (
         <Login onLoggedIn={signedIn} />
-      ) : phase === 'ready' ? (
-        <><Shell /><MessageRoute /></>
+      ) : phase === 'ready' && workspace ? (
+        <workspace.Workspace />
       ) : (
-        <Splash offline={phase === 'offline'} retry={() => setPhase('loading')} />
+        <Splash offline={phase === 'offline'} retry={() => window.location.reload()} />
       )}
     </FlowProvider>
   );

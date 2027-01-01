@@ -80,7 +80,7 @@ function DeviceListMenu({ kind, label, className, disabled }: { kind: DeviceKind
             <Dropdown.Item id="__device" textValue={title}>
               <div className="flex min-w-0 flex-1 flex-col">
                 <Label>{title}</Label>
-                <Description className="truncate">{currentName}</Description>
+                <Description className="wrap-anywhere">{currentName}</Description>
               </div>
               <Dropdown.SubmenuIndicator />
             </Dropdown.Item>
@@ -93,8 +93,7 @@ function DeviceListMenu({ kind, label, className, disabled }: { kind: DeviceKind
                 onSelectionChange={(keys) => {
                   const id = [...keys][0];
                   if (id === undefined) return;
-                  setCurrent(String(id));
-                  void setPreferredDevice(kind, String(id));
+                  void setPreferredDevice(kind, String(id)).then((ok) => { if (ok) setCurrent(String(id)); });
                 }}
               >
                 {camera && (

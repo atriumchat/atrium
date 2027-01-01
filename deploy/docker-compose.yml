@@ -32,6 +32,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     # A runaway upload can't take the whole box: past this the app restarts, calls (LiveKit) carry on.
     mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health/ready',timeout=3).close()"]
+      interval: 20s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     logging: *logging
 
   livekit:

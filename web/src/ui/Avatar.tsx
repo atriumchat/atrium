@@ -33,7 +33,7 @@ export function Avatar({ user, size = 32, speaking = false, dimmed = false, onli
         }}
       >
         {user?.avatarUrl ? (
-          <img src={user.avatarUrl} alt="" draggable={false} className="h-full w-full rounded-full object-cover" />
+          <img src={user.avatarUrl} loading="lazy" decoding="async" alt="" draggable={false} className="h-full w-full rounded-full object-cover" />
         ) : (
           letter
         )}
